@@ -478,9 +478,9 @@ bool syncCamerasFromSheet() {
   String url = cfg.csvUrl;
   BearSSL::WiFiClientSecure client;
   client.setInsecure();
-  // Google's googleusercontent.com sends a ~7 KB header block (5.7 KB reporting-endpoints).
-  // Use 16 KB RX (fits full TLS record) + tiny 512 B TX; freed as soon as this function returns!
-  client.setBufferSizes(16384, 512);
+  // Hop 1 cert = 4.9 KB, Hop 2 cert = 9.5 KB & headers = 7.1 KB.
+  // 10240 RX (+325 overhead = 10,565 B) fits Google records AND leaves ~5.7 KB spare in NodeMCU heap!
+  client.setBufferSizes(10240, 512);
   client.setTimeout(15000);
 
   bool chunked = false;
@@ -949,7 +949,7 @@ void handleRoot() {
 
   server.sendContent_P(PSTR(
     "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>Badvel CCTV NodeMCU v1.0.4</title><style>"
+    "<title>Badvel CCTV NodeMCU v1.0.5</title><style>"
     "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}"
     "h2{margin:0 0 6px;font-size:18px}.meta{color:#94a3b8;font-size:12px;margin-bottom:8px;line-height:1.5}"
     ".btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}"
@@ -957,7 +957,7 @@ void handleRoot() {
     "a.edit{background:#0f766e}button.sync{background:#4f46e5}button.warn{background:#dc2626}"
     "table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left}"
     ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}.n{color:#94a3b8}</style></head><body>"
-    "<h2>Badvel CCTV Monitor (LAN &middot; v1.0.4)</h2>"
+    "<h2>Badvel CCTV Monitor (LAN &middot; v1.0.5)</h2>"
   ));
 
   String meta = "<div class='meta'>Wi-Fi: " + htmlEsc(WiFi.SSID().c_str()) + " (" + String(WiFi.RSSI()) + " dBm) &middot; "
