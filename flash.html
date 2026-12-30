@@ -110,9 +110,9 @@
 </head>
 <body>
   <div class="card">
-    <div class="badge">v1.0.2 · Low-RAM GitHub Push Fix (.bin)</div>
+    <div class="badge">v1.0.3 · Google Sheet CSV Auto-Sync (.bin)</div>
     <h1>Flash NodeMCU v3 (ESP8266) — Badvel CCTV</h1>
-    <p class="sub">Install the pre-compiled firmware straight from Chrome or Edge — no Arduino IDE needed. Contains <b>zero</b> Wi-Fi passwords, tokens, or camera IPs.</p>
+    <p class="sub">Install the pre-compiled firmware straight from Chrome or Edge — no Arduino IDE needed. Contains <b>zero</b> Wi-Fi passwords, tokens, sheet URLs, or camera IPs.</p>
 
     <div class="flash-box">
       <esp-web-install-button manifest="./firmware/manifest.json">
@@ -127,7 +127,7 @@
     <ol>
       <li>Connect your phone to Wi-Fi hotspot <code>Badvel-CCTV-Setup</code> (password: <code>badvelcctv</code>).</li>
       <li>Open <code>http://192.168.4.1</code> → choose your control room Wi-Fi, paste your Fine-Grained GitHub PAT (<code>github_pat_...</code>), and tap <b>Save</b>.</li>
-      <li>Once connected, open <code>http://&lt;nodemcu-ip&gt;/</code> on the control room Wi-Fi → tap <b>Edit Cameras / IPs</b> → enter your private LAN IPs (stays only inside the NodeMCU flash!) → tap <b>Save &amp; Ping Now</b>.</li>
+      <li>Once connected, open <code>http://&lt;nodemcu-ip&gt;/</code> → tap <b>Edit Cameras / Sheet URL</b> → paste your Google Sheet <b>CSV URL</b> (auto-syncs up to 60 cameras every 30 min, handling quoted GPS &amp; blank GPS rows!) → tap <b>Save &amp; Sync Now</b>.</li>
       <li>To reopen Wi-Fi setup anytime, hold the built-in <b>FLASH</b> button (<code>D3</code>/<code>GPIO0</code>) for <b>3 seconds</b>.</li>
     </ol>
 

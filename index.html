@@ -382,7 +382,7 @@
     function computeDisplayCoords(cams) {
       const groups = new Map();
       cams.forEach((c) => {
-        if (typeof c.lat !== "number" || typeof c.lng !== "number") return;
+        if (typeof c.lat !== "number" || typeof c.lng !== "number" || (c.lat === 0 && c.lng === 0)) return;
         const key = `${c.lat.toFixed(4)}_${c.lng.toFixed(4)}`;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(c);
@@ -458,7 +458,7 @@
             <span class="cam-id">${escapeHtml(c.id)}</span>
             <span class="badge ${st}">${STATUS_LABEL[st] || st}</span>
           </div>
-          <div class="cam-loc">${escapeHtml(c.landmark)} · ${escapeHtml(c.zone)}</div>
+          <div class="cam-loc">${escapeHtml(c.landmark)} · ${escapeHtml(c.zone)}${dc ? "" : ' <span style="color:#f59e0b;font-size:10px">(No GPS)</span>'}</div>
           <div class="cam-meta">
             <span>${c.latency_ms != null ? c.latency_ms + " ms" : "No ping yet"}</span>
             <span>${c.last_seen ? escapeHtml(c.last_seen) : (c.has_ip ? "IP configured" : "IP pending")}</span>
