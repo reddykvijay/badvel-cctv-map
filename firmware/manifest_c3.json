@@ -1,0 +1,17 @@
+{
+  "name": "Badvel Police CCTV Monitor (ESP32-C3)",
+  "version": "2.0.0",
+  "home_assistant_domain": "esphome",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32-C3",
+      "parts": [
+        {
+          "path": "badvel_cctv_ping_c3.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}
