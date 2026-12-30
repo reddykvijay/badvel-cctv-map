@@ -38,7 +38,6 @@
 #include <WiFiManager.h>
 #include <LittleFS.h>
 #include <time.h>
-#include <base64.h>
 
 // ── Constants & Pins ────────────────────────────────────────────────────────
 const char* PORTAL_AP_SSID     = "Badvel-CCTV-Setup";
@@ -116,6 +115,7 @@ unsigned long lastWifiRetryMs = 0;
 unsigned long wifiLostSinceMs = 0;
 unsigned long btnPressStartMs = 0;
 int           lastGithubCode  = 0;
+char          lastGithubMsg[96] = "not pushed yet";
 bool          firstPushDone   = false;
 
 // ── LittleFS Config Helpers ─────────────────────────────────────────────────
@@ -316,30 +316,73 @@ void getTimestampIST(char* buf, size_t len) {
            t->tm_hour, t->tm_min);
 }
 
-// ── GitHub REST Contents API ────────────────────────────────────────────────
-String fetchFileSha() {
-  std::unique_ptr<BearSSL::WiFiClientSecure> client(new BearSSL::WiFiClientSecure);
-  client->setInsecure();
-  HTTPClient http;
-  String url = String("https://api.github.com/repos/") + cfg.ghOwner + "/" + cfg.ghRepo +
-               "/contents/" + STATUS_PATH + "?ref=" + cfg.ghBranch;
-  if (!http.begin(*client, url)) return "";
-  http.addHeader("Authorization", String("Bearer ") + cfg.ghToken);
-  http.addHeader("User-Agent", "BadvelCCTV-NodeMCU-v3");
-  http.addHeader("Accept", "application/vnd.github+json");
-  int code = http.GET();
+// ── GitHub REST Contents API (Low-RAM BearSSL streaming) ────────────────────
+static const char B64_CHARS[] PROGMEM =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+void streamBase64(WiFiClient& out, const uint8_t* data, size_t len) {
+  char buf[84]; // multiple of 4 (60 input bytes -> 80 base64 chars)
+  size_t bi = 0;
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t v = ((uint32_t)data[i]) << 16;
+    if (i + 1 < len) v |= ((uint32_t)data[i + 1]) << 8;
+    if (i + 2 < len) v |= (uint32_t)data[i + 2];
+
+    buf[bi++] = pgm_read_byte(&B64_CHARS[(v >> 18) & 0x3F]);
+    buf[bi++] = pgm_read_byte(&B64_CHARS[(v >> 12) & 0x3F]);
+    buf[bi++] = (i + 1 < len) ? pgm_read_byte(&B64_CHARS[(v >> 6) & 0x3F]) : '=';
+    buf[bi++] = (i + 2 < len) ? pgm_read_byte(&B64_CHARS[v & 0x3F]) : '=';
+
+    if (bi >= 80) {
+      out.write((const uint8_t*)buf, bi);
+      bi = 0;
+      yield();
+    }
+  }
+  if (bi > 0) out.write((const uint8_t*)buf, bi);
+}
+
+int parseHttpStatus(WiFiClient& client) {
+  String statusLine = client.readStringUntil('\n');
+  statusLine.trim();
+  int sp1 = statusLine.indexOf(' ');
+  if (sp1 < 0) return -10;
+  return statusLine.substring(sp1 + 1).toInt();
+}
+
+String fetchFileSha(BearSSL::WiFiClientSecure& client) {
+  client.stop();
+  if (!client.connect("api.github.com", 443)) {
+    char err[64];
+    int sslErr = client.getLastSSLError(err, sizeof(err));
+    snprintf(lastGithubMsg, sizeof(lastGithubMsg), "GET TLS err %d: %.60s", sslErr, err);
+    Serial.printf("[GitHub] %s\n", lastGithubMsg);
+    return "";
+  }
+  client.print(String("GET /repos/") + cfg.ghOwner + "/" + cfg.ghRepo +
+               "/contents/" + STATUS_PATH + "?ref=" + cfg.ghBranch + " HTTP/1.1\r\n"
+               "Host: api.github.com\r\n"
+               "User-Agent: BadvelCCTV-NodeMCU-v3\r\n"
+               "Accept: application/vnd.github+json\r\n"
+               "Authorization: Bearer " + cfg.ghToken + "\r\n"
+               "Connection: close\r\n\r\n");
+
+  unsigned long t0 = millis();
+  while (!client.available() && client.connected() && millis() - t0 < 10000) {
+    delay(10);
+    yield();
+  }
+  int code = parseHttpStatus(client);
   String sha = "";
   if (code == 200) {
-    // Stream-scan response for "sha" without copying huge file payload
-    WiFiClient* s = http.getStreamPtr();
-    String key = "\"sha\":\"";
-    if (s->find(key.c_str())) {
-      sha = s->readStringUntil('"');
+    if (client.find("\"sha\":\"")) {
+      sha = client.readStringUntil('"');
     }
   } else {
-    Serial.printf("[GitHub] GET sha HTTP %d\n", code);
+    snprintf(lastGithubMsg, sizeof(lastGithubMsg), "GET sha HTTP %d", code);
+    Serial.printf("[GitHub] %s\n", lastGithubMsg);
   }
-  http.end();
+  client.stop();
   return sha;
 }
 
@@ -399,55 +442,78 @@ String buildStatusJson() {
 }
 
 bool pushStatusToGitHub(const char* reason) {
-  if (WiFi.status() != WL_CONNECTED) return false;
+  if (WiFi.status() != WL_CONNECTED) {
+    strlcpy(lastGithubMsg, "no Wi-Fi", sizeof(lastGithubMsg));
+    return false;
+  }
   if (strlen(cfg.ghToken) == 0) {
-    Serial.println("[GitHub] No token set yet — open Badvel-CCTV-Setup portal.");
+    strlcpy(lastGithubMsg, "no token set", sizeof(lastGithubMsg));
     return false;
   }
 
   Serial.printf("[GitHub] Pushing status.json (%s, free heap=%u B)...\n", reason, ESP.getFreeHeap());
-  String sha = fetchFileSha();
+  lastGithubMsg[0] = '\0';
+  BearSSL::WiFiClientSecure client;
+  client.setInsecure();
+  client.setBufferSizes(4096, 1024); // Saves ~15 KB RAM vs default 16K/4K buffers
+  client.setTimeout(15000);
 
-  String b64;
-  {
-    // Inner scope frees raw JSON immediately after Base64 encoding (saves heap on ESP8266)
-    String json = buildStatusJson();
-    b64 = base64::encode(json);
-    b64.replace("\n", "");
-    b64.replace("\r", "");
+  String sha = fetchFileSha(client);
+  if (sha.length() == 0 && strstr(lastGithubMsg, "GET sha HTTP 404") == nullptr && strncmp(lastGithubMsg, "GET ", 4) == 0) {
+    return false;
   }
+  String json = buildStatusJson();
 
-  String payload;
-  payload.reserve(b64.length() + 220);
-  payload += "{\"message\":\"chore: update CCTV status (";
-  payload += reason;
-  payload += ")\",\"branch\":\"";
-  payload += cfg.ghBranch;
-  payload += "\",\"content\":\"";
-  payload += b64;
-  payload += "\"";
-  b64 = ""; // Release before HTTPS PUT
+  String prefix = String("{\"message\":\"chore: update CCTV status (") + reason +
+                  ")\",\"branch\":\"" + cfg.ghBranch + "\",\"content\":\"";
+  String suffix = "\"";
   if (sha.length() > 0) {
-    payload += ",\"sha\":\""; payload += sha; payload += "\"";
+    suffix += ",\"sha\":\""; suffix += sha; suffix += "\"";
   }
-  payload += "}";
+  suffix += "}";
 
-  std::unique_ptr<BearSSL::WiFiClientSecure> client(new BearSSL::WiFiClientSecure);
-  client->setInsecure();
-  HTTPClient http;
-  String url = String("https://api.github.com/repos/") + cfg.ghOwner + "/" + cfg.ghRepo +
-               "/contents/" + STATUS_PATH;
-  if (!http.begin(*client, url)) return false;
-  http.addHeader("Authorization", String("Bearer ") + cfg.ghToken);
-  http.addHeader("User-Agent", "BadvelCCTV-NodeMCU-v3");
-  http.addHeader("Accept", "application/vnd.github+json");
-  http.addHeader("Content-Type", "application/json");
+  size_t b64Len = ((json.length() + 2) / 3) * 4;
+  size_t contentLen = prefix.length() + b64Len + suffix.length();
 
-  int code = http.PUT(payload);
+  if (!client.connect("api.github.com", 443)) {
+    char err[64];
+    int sslErr = client.getLastSSLError(err, sizeof(err));
+    lastGithubCode = -1;
+    snprintf(lastGithubMsg, sizeof(lastGithubMsg), "PUT TLS err %d: %.55s", sslErr, err);
+    Serial.printf("[GitHub] %s\n", lastGithubMsg);
+    return false;
+  }
+
+  client.print(String("PUT /repos/") + cfg.ghOwner + "/" + cfg.ghRepo +
+               "/contents/" + STATUS_PATH + " HTTP/1.1\r\n"
+               "Host: api.github.com\r\n"
+               "User-Agent: BadvelCCTV-NodeMCU-v3\r\n"
+               "Accept: application/vnd.github+json\r\n"
+               "Authorization: Bearer " + cfg.ghToken + "\r\n"
+               "Content-Type: application/json\r\n"
+               "Content-Length: " + String(contentLen) + "\r\n"
+               "Connection: close\r\n\r\n");
+
+  client.print(prefix);
+  streamBase64(client, (const uint8_t*)json.c_str(), json.length());
+  client.print(suffix);
+
+  unsigned long t0 = millis();
+  while (!client.available() && client.connected() && millis() - t0 < 15000) {
+    delay(10);
+    yield();
+  }
+  int code = parseHttpStatus(client);
   lastGithubCode = code;
-  Serial.printf("[GitHub] PUT HTTP %d\n", code);
-  if (code != 200 && code != 201) Serial.println(http.getString());
-  http.end();
+  if (code == 200 || code == 201) {
+    snprintf(lastGithubMsg, sizeof(lastGithubMsg), "OK (HTTP %d)", code);
+  } else {
+    String errBody = "";
+    if (client.find("\"message\":\"")) errBody = client.readStringUntil('"');
+    snprintf(lastGithubMsg, sizeof(lastGithubMsg), "HTTP %d %s", code, errBody.c_str());
+  }
+  Serial.printf("[GitHub] %s (free heap=%u B)\n", lastGithubMsg, ESP.getFreeHeap());
+  client.stop();
   return (code == 200 || code == 201);
 }
 
@@ -547,7 +613,7 @@ void handleRoot() {
   h += ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}.n{color:#94a3b8}</style></head><body>";
   h += "<h2>Badvel CCTV Monitor (LAN)</h2>";
   h += "<div class='meta'>Wi-Fi: " + WiFi.SSID() + " (" + String(WiFi.RSSI()) + " dBm) &middot; ";
-  h += "Cams: " + String(numCameras) + " &middot; GitHub: " + (strlen(cfg.ghToken) == 0 ? String("No Token") : ("HTTP " + String(lastGithubCode))) + " &middot; ";
+  h += "Cams: " + String(numCameras) + " &middot; GitHub: " + htmlEsc(lastGithubMsg) + " &middot; ";
   h += "Heap: " + String(ESP.getFreeHeap()) + " B</div>";
   h += "<div class='btns'>";
   h += "<form method='POST' action='/ping'><button>Ping &amp; Push Now</button></form>";
