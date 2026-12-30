@@ -1,2 +1,4 @@
 nodemcu/badvel_cctv_ping/secrets.h
 .DS_Store
+
+**/build/
