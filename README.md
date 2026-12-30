@@ -23,13 +23,20 @@ Mobile-friendly Leaflet map displaying **Badvel Town Police CCTV** cameras by GP
 3. **Permissions:** **Contents → Read and write** (leave everything else off).
 4. Copy the `github_pat_...` token into `secrets.h`.
 
-### 3. Flash NodeMCU v3 (ESP8266)
+### 3. Flash NodeMCU v3 (ESP8266) — With Wi-Fi Reconnection Portal
 1. Open Arduino IDE → **Preferences → Additional Boards Manager URLs**, add:
    `https://arduino.esp8266.com/stable/package_esp8266com_index.json`
-2. **Boards Manager:** install **esp8266 by ESP8266 Community** → select **NodeMCU 1.0 (ESP-12E Module)**.
-3. **Library Manager:** install **ESP8266Ping** (by `dancol90`).
-4. Copy `secrets.h.example` to `secrets.h`, fill in your control room Wi-Fi (must reach `192.168.1.x` AND the internet) and your `GITHUB_TOKEN`.
-5. Upload & open **Serial Monitor at 115200 baud** to confirm pings and GitHub `PUT 200`.
+2. **Boards Manager:** install **esp8266 by ESP8266 Community** (v3.x) → select:
+   - **Board:** `NodeMCU 1.0 (ESP-12E Module)`
+   - **Flash Size:** `4MB (FS:2MB OTA:~1019KB)` *(required for LittleFS config storage)*
+3. **Library Manager:** install:
+   - **`ESP8266Ping`** (by `dancol90`)
+   - **`WiFiManager`** (by `tzapu`)
+4. Copy `secrets.h.example` → `secrets.h` locally and fill in **`CAMERA_IPS[]`** (your private LAN IPs from the Google Sheet). Wi-Fi & GitHub Token can be left blank in `secrets.h` and entered right from your phone!
+5. Upload & open **Serial Monitor at 115200 baud**.
+6. **Configure from your phone:** connect to Wi-Fi hotspot **`Badvel-CCTV-Setup`** (password: **`badvelcctv`**) → open **`http://192.168.4.1`** → select your control room Wi-Fi, paste your `GITHUB_TOKEN`, and click **Save**.
+   - **Auto-recovery:** If Wi-Fi drops for 5+ min (or fails on boot), the portal opens for 3 minutes and auto-reboots to retry saved Wi-Fi.
+   - **Force setup portal anytime:** Hold the built-in **`FLASH`** button (`D3` / `GPIO0`) on the NodeMCU v3 for **3 seconds**, or click **Open Wi-Fi Setup Portal** on the local LAN dashboard (`http://<nodemcu-ip>/`).
 
 ### Scaling to All 60 Cameras
 Add each camera's row to the `cameras[]` array in `badvel_cctv_ping.ino` as you collect the remaining IPs. For all 60 cameras, ESP8266 heap is sufficient (~10–12 KB JSON), or you can increase `j.reserve(2400)` to `j.reserve(8500)` and monitor `ESP.getFreeHeap()` in Serial Monitor.
