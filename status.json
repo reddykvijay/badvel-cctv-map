@@ -1,21 +1,21 @@
 {
   "project": "Badvel Town Police CCTV Live Map",
   "unit": "Badvel Police Department",
-  "updated_at": null,
-  "updated_ist": "Awaiting first NodeMCU v3 ping",
+  "updated_at": "2026-12-30T10:15:14.032841+05:30",
+  "updated_ist": "Sheet synced 2026-12-30 10:15 IST",
   "device": {
     "id": "nodemcu-ctrl-room-01",
     "online": false,
     "rssi": null,
-    "ip_count": 4,
+    "ip_count": 13,
     "heartbeat_min": 15
   },
   "summary": {
     "total": 13,
     "online": 0,
     "offline": 0,
-    "pending": 4,
-    "no_ip": 9
+    "pending": 13,
+    "no_ip": 0
   },
   "cameras": [
     {
@@ -68,8 +68,8 @@
       "landmark": "Market Out",
       "lat": 14.7385543,
       "lng": 79.0540743,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -79,8 +79,8 @@
       "landmark": "Market in",
       "lat": 14.7385543,
       "lng": 79.0540743,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -90,8 +90,8 @@
       "landmark": "SBVR",
       "lat": 14.7378088,
       "lng": 79.0516121,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -101,8 +101,8 @@
       "landmark": "SBVR",
       "lat": 14.7378088,
       "lng": 79.0516121,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -112,8 +112,8 @@
       "landmark": "Guntapalli",
       "lat": 14.7349473,
       "lng": 79.047696,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -123,8 +123,8 @@
       "landmark": "Guntapalli",
       "lat": 14.7349473,
       "lng": 79.047696,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -134,8 +134,8 @@
       "landmark": "Guntapalli",
       "lat": 14.7349473,
       "lng": 79.047696,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -145,8 +145,8 @@
       "landmark": "Kummari Kottali",
       "lat": 14.7337671,
       "lng": 79.046199,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     },
@@ -156,8 +156,8 @@
       "landmark": "Kummari Kottali",
       "lat": 14.7337671,
       "lng": 79.046199,
-      "has_ip": false,
-      "status": "no_ip",
+      "has_ip": true,
+      "status": "pending",
       "latency_ms": null,
       "last_seen": null
     }
