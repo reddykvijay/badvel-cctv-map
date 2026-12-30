@@ -1,6 +1,6 @@
 {
   "name": "Badvel Police CCTV Monitor",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "home_assistant_domain": "esphome",
   "new_install_prompt_erase": false,
   "builds": [

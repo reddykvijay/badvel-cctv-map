@@ -445,6 +445,24 @@ bool readNextBodyLine(WiFiClient& client, bool chunked, long& chunkRemaining, St
   }
 }
 
+// Reads one HTTP header line into fixed buffer (discards excess bytes safely -> 0 heap!)
+bool readHeaderLine(WiFiClient& client, char* buf, size_t bufLen, unsigned long timeoutMs = 10000) {
+  size_t i = 0;
+  unsigned long t0 = millis();
+  while (true) {
+    while (!client.available()) {
+      if (!client.connected()) { buf[i] = '\0'; return i > 0; }
+      if (millis() - t0 > timeoutMs) { buf[i] = '\0'; return i > 0; }
+      delay(5);
+      yield();
+    }
+    char c = (char)client.read();
+    if (c == '\r') continue;
+    if (c == '\n') { buf[i] = '\0'; return true; }
+    if (i + 1 < bufLen) buf[i++] = c;
+  }
+}
+
 bool syncCamerasFromSheet() {
   if (WiFi.status() != WL_CONNECTED) {
     strlcpy(lastSheetMsg, "no Wi-Fi", sizeof(lastSheetMsg));
@@ -455,18 +473,24 @@ bool syncCamerasFromSheet() {
     return false;
   }
 
-  Serial.printf("[Sheet] Syncing CSV (heap=%u B)...\n", ESP.getFreeHeap());
+  Serial.printf("[Sheet] Syncing CSV (heap=%u, maxBlk=%u)...\n",
+                ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
   String url = cfg.csvUrl;
   BearSSL::WiFiClientSecure client;
   client.setInsecure();
-  client.setBufferSizes(4096, 1024);
+  // Google's googleusercontent.com sends a ~7 KB header block (5.7 KB reporting-endpoints).
+  // Use 16 KB RX (fits full TLS record) + tiny 512 B TX; freed as soon as this function returns!
+  client.setBufferSizes(16384, 512);
   client.setTimeout(15000);
 
   bool chunked = false;
   int httpCode = 0;
+  int lastHop = 0;
+  char hdr[512];
 
-  // Follow up to 4 HTTPS redirects (Google Sheets always redirects to googleusercontent.com)
+  // Follow up to 4 HTTPS redirects (Google Sheets redirects to googleusercontent.com)
   for (int hop = 0; hop < 5; hop++) {
+    lastHop = hop + 1;
     String host, path;
     if (!splitHttpsUrl(url, host, path)) {
       strlcpy(lastSheetMsg, "bad CSV URL", sizeof(lastSheetMsg));
@@ -476,38 +500,46 @@ bool syncCamerasFromSheet() {
     if (!client.connect(host.c_str(), 443)) {
       char err[64];
       int sslErr = client.getLastSSLError(err, sizeof(err));
-      snprintf(lastSheetMsg, sizeof(lastSheetMsg), "TLS err %d: %.55s", sslErr, err);
+      snprintf(lastSheetMsg, sizeof(lastSheetMsg), "H%d TLS %d (blk %u): %.35s",
+               lastHop, sslErr, ESP.getMaxFreeBlockSize(), err);
       Serial.printf("[Sheet] %s\n", lastSheetMsg);
       return false;
     }
-    client.print(String("GET ") + path + " HTTP/1.1\r\n"
-                 "Host: " + host + "\r\n"
-                 "User-Agent: BadvelCCTV-NodeMCU-v3\r\n"
-                 "Connection: close\r\n\r\n");
+    client.print(F("GET "));
+    client.print(path);
+    client.print(F(" HTTP/1.1\r\nHost: "));
+    client.print(host);
+    client.print(F("\r\nUser-Agent: BadvelCCTV-NodeMCU-v3\r\n"
+                   "Accept-Encoding: identity\r\n"
+                   "Connection: close\r\n\r\n"));
 
     unsigned long t0 = millis();
     while (!client.available() && client.connected() && millis() - t0 < 12000) {
       delay(10);
       yield();
     }
-    String statusLine = client.readStringUntil('\n');
-    statusLine.trim();
-    int sp = statusLine.indexOf(' ');
-    httpCode = (sp >= 0) ? statusLine.substring(sp + 1).toInt() : -1;
+    if (!readHeaderLine(client, hdr, sizeof(hdr))) {
+      char err[48];
+      int sslErr = client.getLastSSLError(err, sizeof(err));
+      snprintf(lastSheetMsg, sizeof(lastSheetMsg), "H%d empty (TLS %d, blk %u)",
+               lastHop, sslErr, ESP.getMaxFreeBlockSize());
+      Serial.printf("[Sheet] %s\n", lastSheetMsg);
+      client.stop();
+      return false;
+    }
+    char* sp = strchr(hdr, ' ');
+    httpCode = sp ? atoi(sp + 1) : -1;
 
     String location = "";
     chunked = false;
-    while (client.connected() || client.available()) {
-      String hdr = client.readStringUntil('\n');
-      hdr.trim();
-      if (hdr.length() == 0) break;
-      String low = hdr;
-      low.toLowerCase();
-      if (low.startsWith("location:")) {
-        location = hdr.substring(9);
-        location.trim();
-      } else if (low.startsWith("transfer-encoding:") && low.indexOf("chunked") >= 0) {
-        chunked = true;
+    while (readHeaderLine(client, hdr, sizeof(hdr))) {
+      if (hdr[0] == '\0') break;
+      if (strncasecmp(hdr, "location:", 9) == 0) {
+        char* p = hdr + 9;
+        while (*p == ' ' || *p == '\t') p++;
+        location = p;
+      } else if (strncasecmp(hdr, "transfer-encoding:", 18) == 0) {
+        if (strcasestr(hdr + 18, "chunked") != nullptr) chunked = true;
       }
     }
 
@@ -517,7 +549,7 @@ bool syncCamerasFromSheet() {
       } else {
         url = location;
       }
-      Serial.printf("[Sheet] Redirect %d (hop %d)\n", httpCode, hop + 1);
+      Serial.printf("[Sheet] H%d redirect %d\n", lastHop, httpCode);
       continue;
     }
     break;
@@ -525,7 +557,8 @@ bool syncCamerasFromSheet() {
 
   if (httpCode != 200) {
     client.stop();
-    snprintf(lastSheetMsg, sizeof(lastSheetMsg), "HTTP %d", httpCode);
+    snprintf(lastSheetMsg, sizeof(lastSheetMsg), "H%d HTTP %d (blk %u)",
+             lastHop, httpCode, ESP.getMaxFreeBlockSize());
     Serial.printf("[Sheet] Failed: %s\n", lastSheetMsg);
     return false;
   }
@@ -914,9 +947,9 @@ void handleRoot() {
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html; charset=utf-8", "");
 
-  server.sendContent(
+  server.sendContent_P(PSTR(
     "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>Badvel CCTV NodeMCU v1.0.3</title><style>"
+    "<title>Badvel CCTV NodeMCU v1.0.4</title><style>"
     "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}"
     "h2{margin:0 0 6px;font-size:18px}.meta{color:#94a3b8;font-size:12px;margin-bottom:8px;line-height:1.5}"
     ".btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}"
@@ -924,16 +957,16 @@ void handleRoot() {
     "a.edit{background:#0f766e}button.sync{background:#4f46e5}button.warn{background:#dc2626}"
     "table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left}"
     ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}.n{color:#94a3b8}</style></head><body>"
-    "<h2>Badvel CCTV Monitor (LAN &middot; v1.0.3)</h2>"
-  );
+    "<h2>Badvel CCTV Monitor (LAN &middot; v1.0.4)</h2>"
+  ));
 
   String meta = "<div class='meta'>Wi-Fi: " + htmlEsc(WiFi.SSID().c_str()) + " (" + String(WiFi.RSSI()) + " dBm) &middot; "
                 "Cams: <b>" + String(numCameras) + "</b> (Online: <span class='ok'>" + String(on) + "</span> / Offline: <span class='err'>" + String(off) + "</span>) &middot; "
-                "Heap: " + String(ESP.getFreeHeap()) + " B<br>"
+                "Heap: " + String(ESP.getFreeHeap()) + " B (blk " + String(ESP.getMaxFreeBlockSize()) + " B)<br>"
                 "GitHub: <b>" + htmlEsc(lastGithubMsg) + "</b> &middot; Sheet CSV: <b>" + htmlEsc(lastSheetMsg) + "</b></div>";
   server.sendContent(meta);
 
-  server.sendContent(
+  server.sendContent_P(PSTR(
     "<div class='btns'>"
     "<form method='POST' action='/ping'><button>Ping &amp; Push Now</button></form>"
     "<form method='POST' action='/sync'><button class='sync'>Sync Sheet Now</button></form>"
@@ -941,7 +974,7 @@ void handleRoot() {
     "<form method='POST' action='/portal'><button class='warn'>Wi-Fi Setup Portal</button></form></div>"
     "<div class='meta'>Private IPs stay inside this NodeMCU only &mdash; never pushed to GitHub.</div>"
     "<table><tr><th>ID</th><th>Landmark</th><th>GPS</th><th>Local IP</th><th>Status</th><th>ms</th></tr>"
-  );
+  ));
 
   for (size_t i = 0; i < numCameras; i++) {
     bool hasIp = strlen(cameras[i].ip) > 0;
@@ -953,7 +986,7 @@ void handleRoot() {
                  (hasIp && cameras[i].online && cameras[i].latencyMs >= 0 ? String(cameras[i].latencyMs) : String("&mdash;")) + "</td></tr>";
     server.sendContent(row);
   }
-  server.sendContent("</table></body></html>");
+  server.sendContent_P(PSTR("</table></body></html>"));
   server.sendContent("");
 }
 
@@ -961,7 +994,7 @@ void handleCamerasGet() {
   String csv = readCamerasCsv();
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html; charset=utf-8", "");
-  server.sendContent(
+  server.sendContent_P(PSTR(
     "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>Sheet URL & Cameras</title><style>"
     "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}"
@@ -973,17 +1006,17 @@ void handleCamerasGet() {
     "<h2>1. Google Sheet CSV Auto-Sync</h2>"
     "<p class='note'>Paste your published single-tab CSV URL (or Apps Script doGet CSV URL). Auto-syncs every 30 min.</p>"
     "<form method='POST' action='/csvurl'><input type='text' name='csvUrl' value=\""
-  );
+  ));
   server.sendContent(htmlEsc(cfg.csvUrl));
-  server.sendContent(
+  server.sendContent_P(PSTR(
     "\" placeholder='https://docs.google.com/spreadsheets/d/e/.../pub?...&output=csv'>"
     "<button class='sync' type='submit'>Save URL &amp; Sync Now</button></form><hr>"
     "<h2>2. Manual Camera List (Fallback)</h2>"
     "<p class='note'>One per line (max 60): <code>CamID,Zone,Landmark,Lat,Lng,PrivateIP</code></p>"
     "<form method='POST' action='/cameras'><textarea name='csv'>"
-  );
+  ));
   server.sendContent(htmlEsc(csv.c_str()));
-  server.sendContent("</textarea><br><button type='submit'>Save Manual List &amp; Ping</button><a class='back' href='/'>&larr; Back</a></form></body></html>");
+  server.sendContent_P(PSTR("</textarea><br><button type='submit'>Save Manual List &amp; Ping</button><a class='back' href='/'>&larr; Back</a></form></body></html>"));
   server.sendContent("");
 }
 
