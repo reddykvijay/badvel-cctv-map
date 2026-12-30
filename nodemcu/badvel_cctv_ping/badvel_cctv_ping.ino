@@ -1,30 +1,33 @@
 /*
- * Badvel Town Police CCTV — NodeMCU v3 (ESP8266) Ping Monitor + Wi-Fi Portal
- * ---------------------------------------------------------------------------
- * Features:
- *   1. Wi-Fi Reconnection Captive Portal (WiFiManager):
- *        - Connects to saved Wi-Fi automatically on boot.
- *        - If connection fails (or Wi-Fi drops for 5+ min), opens hotspot:
- *            SSID: "Badvel-CCTV-Setup"  (password in secrets.h, default "badvelcctv")
- *            URL : http://192.168.4.1
- *        - Portal auto-times-out after 180s and reboots to retry saved Wi-Fi
- *          (safe after power cuts when the router boots slower than NodeMCU).
- *        - Hold the built-in NodeMCU "FLASH" button (GPIO0 / D3) for 3 seconds
- *          at any time to force-open the Wi-Fi setup portal!
- *   2. Saves GitHub token / repo / Apps Script settings in LittleFS (/config.cfg)
- *      — update from your phone without reflashing!
- *   3. Local LAN Status Dashboard at http://<nodemcu-ip>/
- *      (Shows live ping results, RSSI, heap, "Ping Now", and "Wi-Fi Setup" buttons.)
- *   4. Pings camera IPs (from gitignored secrets.h) every 60s with 2-strike
- *      debounce and pushes public-safe status.json to GitHub Pages ONLY on
- *      status change or every 15-min heartbeat. Internal IPs NEVER leave the LAN.
+ * Badvel Town Police CCTV — Generic NodeMCU v3 (ESP8266) Firmware
+ * ----------------------------------------------------------------
+ * ZERO secrets and ZERO private camera IPs are baked into this binary!
+ * Everything is configured from your phone and saved in LittleFS flash:
  *
- * Required Arduino Libraries (Library Manager):
- *   1. ESP8266Ping  (by dancol90)
- *   2. WiFiManager  (by tzapu)
- *   Board Package: "esp8266 by ESP8266 Community" v3.x
- *   Board Selection: "NodeMCU 1.0 (ESP-12E Module)"
- *   Flash Size: "4MB (FS:2MB OTA:~1019KB)" (needed for LittleFS)
+ *   1. First Boot / Wi-Fi Recovery Captive Portal (WiFiManager):
+ *        - Hotspot : Badvel-CCTV-Setup  (password: badvelcctv)
+ *        - URL     : http://192.168.4.1
+ *        - Configure Wi-Fi, GitHub Token (PAT), Owner/Repo/Branch,
+ *          and optional Google Apps Script webhook right from your phone.
+ *        - Portal auto-reboots after 3 min idle (safe after power cuts).
+ *        - Hold NodeMCU "FLASH" button (D3 / GPIO0) for 3s anytime to reopen.
+ *
+ *   2. Phone-Editable Camera & IP Manager (LAN only):
+ *        - Open http://<nodemcu-ip>/ while on the control room Wi-Fi.
+ *        - Tap "Edit Cameras / IPs" -> paste lines (up to 60 cameras):
+ *            BVL-CAM-01,Mydukuru Road,Near TTD,14.7396402,79.0596630,192.168.x.x
+ *        - Private LAN IPs stay strictly inside this NodeMCU's LittleFS flash
+ *          and are NEVER sent to GitHub Pages!
+ *
+ *   3. Smart Ping & Push:
+ *        - Pings all cameras with an IP every 60s (2-strike debounce).
+ *        - Pushes public-safe status.json to GitHub API ONLY on status change
+ *          or every 15-minute heartbeat.
+ *
+ * Build settings:
+ *   Board      : esp8266:esp8266:nodemcuv2 (NodeMCU 1.0 ESP-12E Module)
+ *   Flash Size : 4MB (FS:2MB OTA:~1019KB)  [eesz=4M2M]
+ *   Libraries  : ESP8266Ping (dancol90), WiFiManager (tzapu)
  */
 
 #include <ESP8266WiFi.h>
@@ -36,35 +39,70 @@
 #include <LittleFS.h>
 #include <time.h>
 #include <base64.h>
-#include "secrets.h"
 
-// ── Hardware Pins ───────────────────────────────────────────────────────────
-const uint8_t PORTAL_BUTTON_PIN = 0;   // Built-in NodeMCU "FLASH" button (GPIO0 / D3, active LOW)
-const uint8_t STATUS_LED_PIN    = 2;   // Built-in ESP-12E blue LED (active LOW)
+// ── Constants & Pins ────────────────────────────────────────────────────────
+const char* PORTAL_AP_SSID     = "Badvel-CCTV-Setup";
+const char* PORTAL_AP_PASSWORD = "badvelcctv";
+const char* STATUS_PATH        = "status.json";
+const char* CONFIG_FILE        = "/config.cfg";
+const char* CAMERAS_FILE       = "/cameras.csv";
+const char* PORTAL_FLAG        = "/open_portal";
 
-// ── Timings ─────────────────────────────────────────────────────────────────
-const unsigned long PING_INTERVAL_MS        = 60UL * 1000UL;        // Ping every 60s
-const unsigned long HEARTBEAT_INTERVAL_MS   = 15UL * 60UL * 1000UL; // Force GitHub push every 15m
-const unsigned long WIFI_RETRY_INTERVAL_MS  = 30UL * 1000UL;        // Silent Wi-Fi reconnect interval
-const unsigned long WIFI_OUTAGE_PORTAL_MS   = 5UL * 60UL * 1000UL;  // Open portal if offline 5+ min
-const unsigned long PORTAL_TIMEOUT_SEC      = 180;                  // Auto-reboot after 3 min idle
-const unsigned long BUTTON_HOLD_PORTAL_MS   = 3000;                 // Hold FLASH 3s -> portal
-const uint8_t       FAIL_THRESHOLD          = 2;                    // Consecutive fails -> offline
-const uint8_t       PING_COUNT              = 2;                    // ICMP echoes per camera
+const uint8_t PORTAL_BUTTON_PIN = 0;   // Built-in FLASH button (GPIO0 / D3, active LOW)
+const uint8_t STATUS_LED_PIN    = 2;   // Built-in blue LED (active LOW)
 
-// ── Runtime Config (persisted in LittleFS /config.cfg) ──────────────────────
+const unsigned long PING_INTERVAL_MS       = 60UL * 1000UL;
+const unsigned long HEARTBEAT_INTERVAL_MS  = 15UL * 60UL * 1000UL;
+const unsigned long WIFI_RETRY_INTERVAL_MS = 30UL * 1000UL;
+const unsigned long WIFI_OUTAGE_PORTAL_MS  = 5UL * 60UL * 1000UL;
+const unsigned long PORTAL_TIMEOUT_SEC     = 180;
+const unsigned long BUTTON_HOLD_PORTAL_MS  = 3000;
+const uint8_t       FAIL_THRESHOLD         = 2;
+const uint8_t       PING_COUNT             = 2;
+const size_t        MAX_CAMERAS            = 60;
+
+// ── Seeded Locations (ZERO private IPs — add IPs from phone at /cameras) ────
+const char DEFAULT_CAMERAS_CSV[] PROGMEM =
+  "BVL-CAM-01,Mydukuru Road,Near TTD,14.7396402,79.0596630,\n"
+  "BVL-CAM-02,Mydukuru Road,Near TTD,14.7396402,79.0596631,\n"
+  "BVL-CAM-03,Mydukuru Road,PLN Complex in,14.7388591,79.0551214,\n"
+  "BVL-CAM-04,Mydukuru Road,PLN Complex out,14.7388591,79.0551214,\n"
+  "BVL-CAM-05,Mydukuru Road,Market Out,14.7385543,79.0540743,\n"
+  "BVL-CAM-06,Mydukuru Road,Market in,14.7385543,79.0540743,\n"
+  "BVL-CAM-07,Mydukuru Road,SBVR,14.7378088,79.0516121,\n"
+  "BVL-CAM-08,Mydukuru Road,SBVR,14.7378088,79.0516121,\n"
+  "BVL-CAM-09,Mydukuru Road,Guntapalli,14.7349473,79.0476960,\n"
+  "BVL-CAM-10,Mydukuru Road,Guntapalli,14.7349473,79.0476960,\n"
+  "BVL-CAM-11,Mydukuru Road,Guntapalli,14.7349473,79.0476960,\n"
+  "BVL-CAM-12,Mydukuru Road,Kummari Kottali,14.7337671,79.0461990,\n"
+  "BVL-CAM-13,Mydukuru Road,Kummari Kottali,14.7337671,79.0461990,\n";
+
+// ── Config & Camera State ───────────────────────────────────────────────────
 struct AppConfig {
   char ghToken[160];
-  char ghOwner[48];
-  char ghRepo[64];
-  char ghBranch[32];
-  char scriptUrl[200];
-  char nodeSecret[64];
+  char ghOwner[40];
+  char ghRepo[56];
+  char ghBranch[24];
+  char scriptUrl[180];
+  char nodeSecret[48];
 };
 AppConfig cfg;
 
-const char* CONFIG_FILE = "/config.cfg";
-const char* PORTAL_FLAG = "/open_portal";
+struct Camera {
+  char    id[14];
+  char    zone[24];
+  char    landmark[28];
+  double  lat;
+  double  lng;
+  char    ip[16];     // PRIVATE — stays strictly inside LittleFS / NodeMCU RAM
+  bool    online;
+  bool    known;
+  uint8_t failStreak;
+  int16_t latencyMs;
+  char    lastSeen[18];
+};
+Camera cameras[MAX_CAMERAS];
+size_t numCameras = 0;
 
 bool shouldSaveConfig = false;
 void saveConfigCallback() { shouldSaveConfig = true; }
@@ -72,60 +110,26 @@ void saveConfigCallback() { shouldSaveConfig = true; }
 ESP8266WebServer server(80);
 bool localServerStarted = false;
 
-// ── Camera List (GPS + labels only; private LAN IPs live in gitignored secrets.h) ─
-struct Camera {
-  const char* id;
-  const char* zone;
-  const char* landmark;
-  double      lat;
-  double      lng;
-  bool        online;
-  bool        known;
-  uint8_t     failStreak;
-  int         latencyMs;
-  char        lastSeen[20];
-};
+unsigned long lastPingMs      = 0;
+unsigned long lastHeartbeatMs = 0;
+unsigned long lastWifiRetryMs = 0;
+unsigned long wifiLostSinceMs = 0;
+unsigned long btnPressStartMs = 0;
+int           lastGithubCode  = 0;
+bool          firstPushDone   = false;
 
-Camera cameras[] = {
-  {"BVL-CAM-01", "Mydukuru Road", "Near TTD",         14.7396402, 79.0596630, false, false, 0, -1, ""},
-  {"BVL-CAM-02", "Mydukuru Road", "Near TTD",         14.7396402, 79.0596631, false, false, 0, -1, ""},
-  {"BVL-CAM-03", "Mydukuru Road", "PLN Complex in",   14.7388591, 79.0551214, false, false, 0, -1, ""},
-  {"BVL-CAM-04", "Mydukuru Road", "PLN Complex out",  14.7388591, 79.0551214, false, false, 0, -1, ""},
-  {"BVL-CAM-05", "Mydukuru Road", "Market Out",       14.7385543, 79.0540743, false, false, 0, -1, ""},
-  {"BVL-CAM-06", "Mydukuru Road", "Market in",        14.7385543, 79.0540743, false, false, 0, -1, ""},
-  {"BVL-CAM-07", "Mydukuru Road", "SBVR",             14.7378088, 79.0516121, false, false, 0, -1, ""},
-  {"BVL-CAM-08", "Mydukuru Road", "SBVR",             14.7378088, 79.0516121, false, false, 0, -1, ""},
-  {"BVL-CAM-09", "Mydukuru Road", "Guntapalli",       14.7349473, 79.0476960, false, false, 0, -1, ""},
-  {"BVL-CAM-10", "Mydukuru Road", "Guntapalli",       14.7349473, 79.0476960, false, false, 0, -1, ""},
-  {"BVL-CAM-11", "Mydukuru Road", "Guntapalli",       14.7349473, 79.0476960, false, false, 0, -1, ""},
-  {"BVL-CAM-12", "Mydukuru Road", "Kummari Kottali",  14.7337671, 79.0461990, false, false, 0, -1, ""},
-  {"BVL-CAM-13", "Mydukuru Road", "Kummari Kottali",  14.7337671, 79.0461990, false, false, 0, -1, ""},
-};
-const size_t NUM_CAMERAS = sizeof(cameras) / sizeof(cameras[0]);
-static_assert(sizeof(CAMERA_IPS) / sizeof(CAMERA_IPS[0]) == sizeof(cameras) / sizeof(cameras[0]),
-              "CAMERA_IPS count in secrets.h must match cameras[] count!");
-
-unsigned long lastPingMs        = 0;
-unsigned long lastHeartbeatMs   = 0;
-unsigned long lastWifiRetryMs   = 0;
-unsigned long wifiLostSinceMs   = 0;
-unsigned long btnPressStartMs   = 0;
-int           lastGithubCode    = 0;
-bool          firstPushDone     = false;
-
-// ── Simple Key=Value LittleFS Config (Zero ArduinoJson dependency) ──────────
+// ── LittleFS Config Helpers ─────────────────────────────────────────────────
 void loadConfig() {
-  strlcpy(cfg.ghToken,    DEFAULT_GITHUB_TOKEN,    sizeof(cfg.ghToken));
-  strlcpy(cfg.ghOwner,    DEFAULT_GITHUB_OWNER,    sizeof(cfg.ghOwner));
-  strlcpy(cfg.ghRepo,     DEFAULT_GITHUB_REPO,     sizeof(cfg.ghRepo));
-  strlcpy(cfg.ghBranch,   DEFAULT_GITHUB_BRANCH,   sizeof(cfg.ghBranch));
-  strlcpy(cfg.scriptUrl,  DEFAULT_APPS_SCRIPT_URL, sizeof(cfg.scriptUrl));
-  strlcpy(cfg.nodeSecret, DEFAULT_NODE_SECRET,     sizeof(cfg.nodeSecret));
+  cfg.ghToken[0] = '\0';
+  strlcpy(cfg.ghOwner,  "reddykvijay",     sizeof(cfg.ghOwner));
+  strlcpy(cfg.ghRepo,   "badvel-cctv-map", sizeof(cfg.ghRepo));
+  strlcpy(cfg.ghBranch, "main",            sizeof(cfg.ghBranch));
+  cfg.scriptUrl[0]  = '\0';
+  cfg.nodeSecret[0] = '\0';
 
   if (!LittleFS.exists(CONFIG_FILE)) return;
   File f = LittleFS.open(CONFIG_FILE, "r");
   if (!f) return;
-
   while (f.available()) {
     String line = f.readStringUntil('\n');
     line.trim();
@@ -141,15 +145,11 @@ void loadConfig() {
     else if (k == "nodeSecret")                 strlcpy(cfg.nodeSecret, v.c_str(), sizeof(cfg.nodeSecret));
   }
   f.close();
-  Serial.printf("[FS] Loaded config for %s/%s (%s)\n", cfg.ghOwner, cfg.ghRepo, cfg.ghBranch);
 }
 
 void saveConfig() {
   File f = LittleFS.open(CONFIG_FILE, "w");
-  if (!f) {
-    Serial.println("[FS] Failed to write config file.");
-    return;
-  }
+  if (!f) return;
   f.printf("ghToken=%s\n", cfg.ghToken);
   f.printf("ghOwner=%s\n", cfg.ghOwner);
   f.printf("ghRepo=%s\n", cfg.ghRepo);
@@ -157,7 +157,73 @@ void saveConfig() {
   f.printf("scriptUrl=%s\n", cfg.scriptUrl);
   f.printf("nodeSecret=%s\n", cfg.nodeSecret);
   f.close();
-  Serial.println("[FS] Saved config to LittleFS.");
+}
+
+void ensureSeedCameras() {
+  if (LittleFS.exists(CAMERAS_FILE)) return;
+  File f = LittleFS.open(CAMERAS_FILE, "w");
+  if (!f) return;
+  f.print(FPSTR(DEFAULT_CAMERAS_CSV));
+  f.close();
+  Serial.println("[FS] Seeded default 13 cameras (IPs blank).");
+}
+
+String getField(const String& line, int idx) {
+  int start = 0;
+  for (int cur = 0; cur < idx; cur++) {
+    int comma = line.indexOf(',', start);
+    if (comma < 0) return "";
+    start = comma + 1;
+  }
+  int end = line.indexOf(',', start);
+  String val = (end < 0) ? line.substring(start) : line.substring(start, end);
+  val.trim();
+  return val;
+}
+
+void loadCameras() {
+  numCameras = 0;
+  ensureSeedCameras();
+  File f = LittleFS.open(CAMERAS_FILE, "r");
+  if (!f) return;
+
+  while (f.available() && numCameras < MAX_CAMERAS) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0 || line.startsWith("#")) continue;
+
+    String id = getField(line, 0);
+    String zone = getField(line, 1);
+    String landmark = getField(line, 2);
+    String latS = getField(line, 3);
+    String lngS = getField(line, 4);
+    String ip = getField(line, 5);
+    if (id.length() == 0 || latS.length() == 0 || lngS.length() == 0) continue;
+
+    Camera& c = cameras[numCameras++];
+    strlcpy(c.id, id.c_str(), sizeof(c.id));
+    strlcpy(c.zone, zone.c_str(), sizeof(c.zone));
+    strlcpy(c.landmark, landmark.c_str(), sizeof(c.landmark));
+    c.lat = latS.toDouble();
+    c.lng = lngS.toDouble();
+    strlcpy(c.ip, ip.c_str(), sizeof(c.ip));
+    c.online = false;
+    c.known = false;
+    c.failStreak = 0;
+    c.latencyMs = -1;
+    c.lastSeen[0] = '\0';
+  }
+  f.close();
+  Serial.printf("[FS] Loaded %u cameras from %s\n", (unsigned)numCameras, CAMERAS_FILE);
+}
+
+String readCamerasCsv() {
+  if (!LittleFS.exists(CAMERAS_FILE)) return "";
+  File f = LittleFS.open(CAMERAS_FILE, "r");
+  if (!f) return "";
+  String s = f.readString();
+  f.close();
+  return s;
 }
 
 void requestPortalReboot() {
@@ -167,6 +233,7 @@ void requestPortalReboot() {
   ESP.restart();
 }
 
+// ── Wi-Fi Captive / Reconnection Portal ─────────────────────────────────────
 void launchWiFiPortal(bool forcePortal) {
   digitalWrite(STATUS_LED_PIN, LOW); // Solid ON = setup portal mode
   if (localServerStarted) {
@@ -180,16 +247,16 @@ void launchWiFiPortal(bool forcePortal) {
   wm.setConnectTimeout(25);
   wm.setBreakAfterConfig(true);
   wm.setSaveConfigCallback(saveConfigCallback);
-  wm.setClass("invert"); // Dark theme in WiFiManager v2.x
+  wm.setClass("invert");
 
-  // Custom parameters editable from phone browser
   WiFiManagerParameter p_header("<hr><h3>GitHub &amp; Sheet Sync Settings</h3>");
-  WiFiManagerParameter p_token("ghtoken", "GitHub Token (leave blank to keep saved)", "", sizeof(cfg.ghToken) - 1, "type=\"password\" placeholder=\"github_pat_...\"");
+  WiFiManagerParameter p_token("ghtoken", "GitHub Token (blank = keep saved)", "", sizeof(cfg.ghToken) - 1, "type=\"password\" placeholder=\"github_pat_...\"");
   WiFiManagerParameter p_owner("ghowner", "GitHub Owner", cfg.ghOwner, sizeof(cfg.ghOwner) - 1);
   WiFiManagerParameter p_repo("ghrepo", "GitHub Repo", cfg.ghRepo, sizeof(cfg.ghRepo) - 1);
   WiFiManagerParameter p_branch("ghbranch", "GitHub Branch", cfg.ghBranch, sizeof(cfg.ghBranch) - 1);
   WiFiManagerParameter p_script("scripturl", "Apps Script URL (optional)", cfg.scriptUrl, sizeof(cfg.scriptUrl) - 1);
   WiFiManagerParameter p_secret("nodesecret", "Apps Script Secret (optional)", cfg.nodeSecret, sizeof(cfg.nodeSecret) - 1, "type=\"password\"");
+  WiFiManagerParameter p_hint("<p style='font-size:12px;color:#94a3b8'>After connecting, edit camera IPs at <b>http://&lt;nodemcu-ip&gt;/cameras</b></p>");
 
   wm.addParameter(&p_header);
   wm.addParameter(&p_token);
@@ -198,49 +265,31 @@ void launchWiFiPortal(bool forcePortal) {
   wm.addParameter(&p_branch);
   wm.addParameter(&p_script);
   wm.addParameter(&p_secret);
+  wm.addParameter(&p_hint);
 
-  bool connected = false;
-  if (forcePortal) {
-    Serial.printf("[Portal] Force-opening AP '%s' at http://192.168.4.1 ...\n", PORTAL_AP_SSID);
-    connected = wm.startConfigPortal(PORTAL_AP_SSID, PORTAL_AP_PASSWORD);
-  } else {
-    // If compile-time default Wi-Fi exists and nothing saved yet, try it once
-    if (WiFi.SSID().length() == 0 && strlen(DEFAULT_WIFI_SSID) > 0) {
-      WiFi.mode(WIFI_STA);
-      WiFi.begin(DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASSWORD);
-      unsigned long t0 = millis();
-      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-        delay(300);
-        yield();
-      }
-      connected = (WiFi.status() == WL_CONNECTED);
-    }
-    if (!connected) {
-      Serial.printf("[WiFi] AutoConnect (fallback AP '%s')...\n", PORTAL_AP_SSID);
-      connected = wm.autoConnect(PORTAL_AP_SSID, PORTAL_AP_PASSWORD);
-    }
-  }
+  bool connected = forcePortal
+    ? wm.startConfigPortal(PORTAL_AP_SSID, PORTAL_AP_PASSWORD)
+    : wm.autoConnect(PORTAL_AP_SSID, PORTAL_AP_PASSWORD);
 
   if (shouldSaveConfig) {
     const char* newTok = p_token.getValue();
-    if (newTok && strlen(newTok) > 0) strlcpy(cfg.ghToken, newTok, sizeof(cfg.ghToken));
-    if (strlen(p_owner.getValue()) > 0)  strlcpy(cfg.ghOwner, p_owner.getValue(), sizeof(cfg.ghOwner));
-    if (strlen(p_repo.getValue()) > 0)   strlcpy(cfg.ghRepo, p_repo.getValue(), sizeof(cfg.ghRepo));
+    if (newTok && strlen(newTok) > 0)   strlcpy(cfg.ghToken, newTok, sizeof(cfg.ghToken));
+    if (strlen(p_owner.getValue()) > 0) strlcpy(cfg.ghOwner, p_owner.getValue(), sizeof(cfg.ghOwner));
+    if (strlen(p_repo.getValue()) > 0)  strlcpy(cfg.ghRepo, p_repo.getValue(), sizeof(cfg.ghRepo));
     if (strlen(p_branch.getValue()) > 0) strlcpy(cfg.ghBranch, p_branch.getValue(), sizeof(cfg.ghBranch));
     strlcpy(cfg.scriptUrl, p_script.getValue(), sizeof(cfg.scriptUrl));
     const char* newSec = p_secret.getValue();
-    if (newSec && strlen(newSec) > 0) strlcpy(cfg.nodeSecret, newSec, sizeof(cfg.nodeSecret));
+    if (newSec && strlen(newSec) > 0)   strlcpy(cfg.nodeSecret, newSec, sizeof(cfg.nodeSecret));
     saveConfig();
     shouldSaveConfig = false;
   }
 
-  digitalWrite(STATUS_LED_PIN, HIGH); // OFF
+  digitalWrite(STATUS_LED_PIN, HIGH);
   if (!connected) {
-    Serial.println("[Portal] Timeout with no Wi-Fi — rebooting to retry saved Wi-Fi.");
-    delay(500);
+    Serial.println("[Portal] Timeout — rebooting to retry saved Wi-Fi.");
+    delay(400);
     ESP.restart();
   }
-
   WiFi.setAutoReconnect(true);
   WiFi.persistent(true);
   wifiLostSinceMs = 0;
@@ -252,11 +301,9 @@ void launchWiFiPortal(bool forcePortal) {
 void syncTimeIST() {
   configTime(19800, 0, "pool.ntp.org", "time.google.com");
   time_t now = time(nullptr);
-  int tries = 0;
-  while (now < 1700000000 && tries < 20) {
+  for (int i = 0; now < 1700000000 && i < 20; i++) {
     delay(250);
     now = time(nullptr);
-    tries++;
   }
 }
 
@@ -283,15 +330,14 @@ String fetchFileSha() {
   int code = http.GET();
   String sha = "";
   if (code == 200) {
-    String body = http.getString();
-    int idx = body.indexOf("\"sha\":\"");
-    if (idx >= 0) {
-      idx += 7;
-      int end = body.indexOf("\"", idx);
-      if (end > idx) sha = body.substring(idx, end);
+    // Stream-scan response for "sha" without copying huge file payload
+    WiFiClient* s = http.getStreamPtr();
+    String key = "\"sha\":\"";
+    if (s->find(key.c_str())) {
+      sha = s->readStringUntil('"');
     }
   } else {
-    Serial.printf("[GitHub] GET sha returned %d\n", code);
+    Serial.printf("[GitHub] GET sha HTTP %d\n", code);
   }
   http.end();
   return sha;
@@ -302,8 +348,8 @@ String buildStatusJson() {
   getTimestampIST(nowBuf, sizeof(nowBuf));
 
   int onlineCnt = 0, offlineCnt = 0, pendingCnt = 0, noIpCnt = 0, ipCnt = 0;
-  for (size_t i = 0; i < NUM_CAMERAS; i++) {
-    bool hasIp = strlen(CAMERA_IPS[i]) > 0;
+  for (size_t i = 0; i < numCameras; i++) {
+    bool hasIp = strlen(cameras[i].ip) > 0;
     if (!hasIp) { noIpCnt++; continue; }
     ipCnt++;
     if (!cameras[i].known) pendingCnt++;
@@ -312,7 +358,7 @@ String buildStatusJson() {
   }
 
   String j;
-  j.reserve(2400);
+  j.reserve(256 + numCameras * 145);
   j += "{\"project\":\"Badvel Town Police CCTV Live Map\",";
   j += "\"unit\":\"Badvel Police Department\",";
   j += "\"updated_ist\":\""; j += nowBuf; j += " IST\",";
@@ -320,17 +366,17 @@ String buildStatusJson() {
   j += "\"rssi\":"; j += WiFi.RSSI();
   j += ",\"ip_count\":"; j += ipCnt;
   j += ",\"heartbeat_min\":"; j += (HEARTBEAT_INTERVAL_MS / 60000UL); j += "},";
-  j += "\"summary\":{\"total\":"; j += NUM_CAMERAS;
+  j += "\"summary\":{\"total\":"; j += numCameras;
   j += ",\"online\":"; j += onlineCnt;
   j += ",\"offline\":"; j += offlineCnt;
   j += ",\"pending\":"; j += pendingCnt;
   j += ",\"no_ip\":"; j += noIpCnt; j += "},";
   j += "\"cameras\":[";
 
-  for (size_t i = 0; i < NUM_CAMERAS; i++) {
+  for (size_t i = 0; i < numCameras; i++) {
     if (i > 0) j += ",";
     Camera& c = cameras[i];
-    bool hasIp = strlen(CAMERA_IPS[i]) > 0;
+    bool hasIp = strlen(c.ip) > 0;
     const char* st = !hasIp ? "no_ip" : (!c.known ? "pending" : (c.online ? "online" : "offline"));
 
     j += "{\"id\":\""; j += c.id;
@@ -355,19 +401,24 @@ String buildStatusJson() {
 bool pushStatusToGitHub(const char* reason) {
   if (WiFi.status() != WL_CONNECTED) return false;
   if (strlen(cfg.ghToken) == 0) {
-    Serial.println("[GitHub] No token configured — open Badvel-CCTV-Setup portal to add one.");
+    Serial.println("[GitHub] No token set yet — open Badvel-CCTV-Setup portal.");
     return false;
   }
 
-  Serial.printf("[GitHub] Pushing status.json (%s)...\n", reason);
+  Serial.printf("[GitHub] Pushing status.json (%s, free heap=%u B)...\n", reason, ESP.getFreeHeap());
   String sha = fetchFileSha();
-  String json = buildStatusJson();
-  String b64 = base64::encode(json);
-  b64.replace("\n", "");
-  b64.replace("\r", "");
+
+  String b64;
+  {
+    // Inner scope frees raw JSON immediately after Base64 encoding (saves heap on ESP8266)
+    String json = buildStatusJson();
+    b64 = base64::encode(json);
+    b64.replace("\n", "");
+    b64.replace("\r", "");
+  }
 
   String payload;
-  payload.reserve(b64.length() + 260);
+  payload.reserve(b64.length() + 220);
   payload += "{\"message\":\"chore: update CCTV status (";
   payload += reason;
   payload += ")\",\"branch\":\"";
@@ -375,6 +426,7 @@ bool pushStatusToGitHub(const char* reason) {
   payload += "\",\"content\":\"";
   payload += b64;
   payload += "\"";
+  b64 = ""; // Release before HTTPS PUT
   if (sha.length() > 0) {
     payload += ",\"sha\":\""; payload += sha; payload += "\"";
   }
@@ -393,21 +445,20 @@ bool pushStatusToGitHub(const char* reason) {
 
   int code = http.PUT(payload);
   lastGithubCode = code;
-  Serial.printf("[GitHub] PUT response: %d\n", code);
+  Serial.printf("[GitHub] PUT HTTP %d\n", code);
   if (code != 200 && code != 201) Serial.println(http.getString());
   http.end();
   return (code == 200 || code == 201);
 }
 
-// Optional: POST live status updates directly to Google Apps Script webhook
 void pushToAppsScript() {
   if (WiFi.status() != WL_CONNECTED || strlen(cfg.scriptUrl) == 0) return;
   String body;
-  body.reserve(900);
+  body.reserve(128 + numCameras * 70);
   body += "{\"secret\":\""; body += cfg.nodeSecret; body += "\",\"updates\":[";
   bool first = true;
-  for (size_t i = 0; i < NUM_CAMERAS; i++) {
-    if (strlen(CAMERA_IPS[i]) == 0 || !cameras[i].known) continue;
+  for (size_t i = 0; i < numCameras; i++) {
+    if (strlen(cameras[i].ip) == 0 || !cameras[i].known) continue;
     if (!first) body += ",";
     first = false;
     body += "{\"id\":\""; body += cameras[i].id;
@@ -426,22 +477,22 @@ void pushToAppsScript() {
   if (!http.begin(*client, cfg.scriptUrl)) return;
   http.addHeader("Content-Type", "application/json");
   int code = http.POST(body);
-  Serial.printf("[Sheet] Apps Script POST: %d\n", code);
+  Serial.printf("[Sheet] Apps Script HTTP %d\n", code);
   http.end();
 }
 
-// ── ICMP Ping Sweep ─────────────────────────────────────────────────────────
+// ── Ping Sweep ──────────────────────────────────────────────────────────────
 bool runPingSweep() {
   digitalWrite(STATUS_LED_PIN, LOW);
   bool stateChanged = false;
   char nowBuf[20];
   getTimestampIST(nowBuf, sizeof(nowBuf));
 
-  for (size_t i = 0; i < NUM_CAMERAS; i++) {
+  for (size_t i = 0; i < numCameras; i++) {
     Camera& c = cameras[i];
-    if (strlen(CAMERA_IPS[i]) == 0) continue;
+    if (strlen(c.ip) == 0) continue;
     IPAddress target;
-    if (!target.fromString(CAMERA_IPS[i])) continue;
+    if (!target.fromString(c.ip)) continue;
 
     bool ok = Ping.ping(target, PING_COUNT);
     int avgMs = ok ? Ping.averageTime() : -1;
@@ -452,7 +503,7 @@ bool runPingSweep() {
       strncpy(c.lastSeen, nowBuf, sizeof(c.lastSeen) - 1);
       c.lastSeen[sizeof(c.lastSeen) - 1] = '\0';
       if (!wasKnown || !wasOnline) stateChanged = true;
-      Serial.printf("  [OK]  %s (%s) -> %d ms\n", c.id, CAMERA_IPS[i], avgMs);
+      Serial.printf("  [OK]  %s -> %d ms\n", c.id, avgMs);
     } else {
       c.failStreak++;
       c.latencyMs = -1;
@@ -461,49 +512,104 @@ bool runPingSweep() {
       } else if (c.online && c.failStreak >= FAIL_THRESHOLD) {
         c.online = false; stateChanged = true;
       }
-      Serial.printf("  [ERR] %s (%s) streak=%u\n", c.id, CAMERA_IPS[i], c.failStreak);
+      Serial.printf("  [ERR] %s streak=%u\n", c.id, c.failStreak);
     }
     yield();
-    server.handleClient();
+    if (localServerStarted) server.handleClient();
   }
   digitalWrite(STATUS_LED_PIN, HIGH);
   return stateChanged;
 }
 
-// ── Local Control Room Web Dashboard (LAN only: http://<nodemcu-ip>/) ───────
+// ── Local LAN Dashboard & Phone Camera/IP Editor ────────────────────────────
+String htmlEsc(const char* s) {
+  String out;
+  for (; *s; s++) {
+    if (*s == '<') out += "&lt;";
+    else if (*s == '>') out += "&gt;";
+    else if (*s == '&') out += "&amp;";
+    else out += *s;
+  }
+  return out;
+}
+
 void handleRoot() {
   String h;
-  h.reserve(2600);
+  h.reserve(2400);
   h += "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>";
   h += "<title>Badvel CCTV NodeMCU</title><style>";
   h += "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}";
-  h += "h2{margin:0 0 6px}.meta{color:#94a3b8;font-size:12px;margin-bottom:12px}";
-  h += "table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:7px;border-bottom:1px solid #334155;text-align:left}";
-  h += ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}";
-  h += "button{background:#0284c7;color:#fff;border:0;border-radius:6px;padding:8px 14px;margin-right:8px;font-weight:700;cursor:pointer}";
-  h += "button.warn{background:#dc2626}</style></head><body>";
+  h += "h2{margin:0 0 6px;font-size:18px}.meta{color:#94a3b8;font-size:12px;margin-bottom:12px}";
+  h += ".btns{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}";
+  h += "button,a.btn{background:#0284c7;color:#fff;border:0;border-radius:6px;padding:9px 13px;font-size:13px;font-weight:700;text-decoration:none;cursor:pointer}";
+  h += "a.edit{background:#0f766e}button.warn{background:#dc2626}";
+  h += "table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left}";
+  h += ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}.n{color:#94a3b8}</style></head><body>";
   h += "<h2>Badvel CCTV Monitor (LAN)</h2>";
   h += "<div class='meta'>Wi-Fi: " + WiFi.SSID() + " (" + String(WiFi.RSSI()) + " dBm) · ";
-  h += "Repo: " + String(cfg.ghOwner) + "/" + String(cfg.ghRepo) + " · ";
-  h += "Last GitHub PUT: " + String(lastGithubCode) + " · Free Heap: " + String(ESP.getFreeHeap()) + " B</div>";
-  h += "<form style='display:inline' method='POST' action='/ping'><button>Ping &amp; Push Now</button></form>";
-  h += "<form style='display:inline' method='POST' action='/portal'><button class='warn'>Open Wi-Fi Setup Portal</button></form>";
-  h += "<p class='meta'>LAN IPs are shown ONLY on this local page — never sent to GitHub.</p>";
+  h += "Cams: " + String(numCameras) + " · GitHub HTTP: " + String(lastGithubCode) + " · ";
+  h += "Heap: " + String(ESP.getFreeHeap()) + " B</div>";
+  h += "<div class='btns'>";
+  h += "<form method='POST' action='/ping'><button>Ping &amp; Push Now</button></form>";
+  h += "<a class='btn edit' href='/cameras'>Edit Cameras / IPs</a>";
+  h += "<form method='POST' action='/portal'><button class='warn'>Wi-Fi Setup Portal</button></form></div>";
+  h += "<div class='meta'>Private IPs stay inside this NodeMCU only — never pushed to GitHub.</div>";
   h += "<table><tr><th>ID</th><th>Landmark</th><th>Local IP</th><th>Status</th><th>ms</th></tr>";
-  for (size_t i = 0; i < NUM_CAMERAS; i++) {
-    const char* cls = !cameras[i].known ? "p" : (cameras[i].online ? "ok" : "err");
-    const char* lbl = strlen(CAMERA_IPS[i]) == 0 ? "NO IP" : (!cameras[i].known ? "PENDING" : (cameras[i].online ? "ONLINE" : "OFFLINE"));
-    h += "<tr><td>" + String(cameras[i].id) + "</td><td>" + String(cameras[i].landmark) + "</td>";
-    h += "<td>" + String(CAMERA_IPS[i]) + "</td><td class='" + cls + "'>" + lbl + "</td>";
-    h += "<td>" + (cameras[i].online && cameras[i].latencyMs >= 0 ? String(cameras[i].latencyMs) : "—") + "</td></tr>";
+  for (size_t i = 0; i < numCameras; i++) {
+    bool hasIp = strlen(cameras[i].ip) > 0;
+    const char* cls = !hasIp ? "n" : (!cameras[i].known ? "p" : (cameras[i].online ? "ok" : "err"));
+    const char* lbl = !hasIp ? "NO IP" : (!cameras[i].known ? "PENDING" : (cameras[i].online ? "ONLINE" : "OFFLINE"));
+    h += "<tr><td>" + htmlEsc(cameras[i].id) + "</td><td>" + htmlEsc(cameras[i].landmark) + "</td>";
+    h += "<td>" + (hasIp ? htmlEsc(cameras[i].ip) : String("—")) + "</td><td class='" + cls + "'>" + lbl + "</td>";
+    h += "<td>" + (hasIp && cameras[i].online && cameras[i].latencyMs >= 0 ? String(cameras[i].latencyMs) : "—") + "</td></tr>";
   }
   h += "</table></body></html>";
   server.send(200, "text/html", h);
 }
 
+void handleCamerasGet() {
+  String csv = readCamerasCsv();
+  String h;
+  h.reserve(csv.length() + 1000);
+  h += "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>";
+  h += "<title>Edit Cameras & IPs</title><style>";
+  h += "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}";
+  h += "textarea{width:100%;height:340px;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:10px;font-family:monospace;font-size:12px;box-sizing:border-box}";
+  h += "button,a{display:inline-block;margin-top:10px;margin-right:8px;background:#0284c7;color:#fff;border:0;border-radius:6px;padding:10px 16px;font-weight:700;text-decoration:none;cursor:pointer}";
+  h += "a.back{background:#475569}.note{color:#94a3b8;font-size:12px;margin:6px 0 10px}</style></head><body>";
+  h += "<h2>Edit Cameras &amp; Private IPs</h2>";
+  h += "<p class='note'>One camera per line (max 60):<br><code>CamID,Zone,Landmark,Lat,Lng,PrivateIP</code><br>";
+  h += "IPs are saved only inside NodeMCU flash and never uploaded to GitHub.</p>";
+  h += "<form method='POST' action='/cameras'><textarea name='csv'>" + htmlEsc(csv.c_str()) + "</textarea><br>";
+  h += "<button type='submit'>Save &amp; Ping Now</button><a class='back' href='/'>← Back</a></form></body></html>";
+  server.send(200, "text/html", h);
+}
+
+void handleCamerasPost() {
+  String csv = server.arg("csv");
+  csv.replace("\r\n", "\n");
+  csv.replace("\r", "\n");
+  File f = LittleFS.open(CAMERAS_FILE, "w");
+  if (f) {
+    f.print(csv);
+    if (!csv.endsWith("\n")) f.print("\n");
+    f.close();
+  }
+  loadCameras();
+  server.sendHeader("Location", "/");
+  server.send(303, "text/plain", "Saved");
+  runPingSweep();
+  pushStatusToGitHub("cameras-updated");
+  pushToAppsScript();
+  lastPingMs = millis();
+  lastHeartbeatMs = millis();
+}
+
 void startLocalServer() {
   if (localServerStarted) return;
   server.on("/", HTTP_GET, handleRoot);
+  server.on("/cameras", HTTP_GET, handleCamerasGet);
+  server.on("/cameras", HTTP_POST, handleCamerasPost);
   server.on("/ping", HTTP_POST, []() {
     server.sendHeader("Location", "/");
     server.send(303, "text/plain", "Pinging...");
@@ -514,20 +620,23 @@ void startLocalServer() {
     lastHeartbeatMs = millis();
   });
   server.on("/portal", HTTP_POST, []() {
-    server.send(200, "text/html", "<body style='background:#0f172a;color:#fff;font-family:sans-serif;padding:24px'><h3>Rebooting into Setup Portal…</h3><p>Connect to Wi-Fi <b>" + String(PORTAL_AP_SSID) + "</b> and open <b>http://192.168.4.1</b>.</p></body>");
+    server.send(200, "text/html",
+      "<body style='background:#0f172a;color:#fff;font-family:sans-serif;padding:24px'>"
+      "<h3>Rebooting into Setup Portal…</h3>"
+      "<p>Connect to Wi-Fi <b>" + String(PORTAL_AP_SSID) + "</b> and open <b>http://192.168.4.1</b>.</p></body>");
     delay(400);
     requestPortalReboot();
   });
   server.begin();
   localServerStarted = true;
-  Serial.printf("[Web] LAN dashboard ready at http://%s/\n", WiFi.localIP().toString().c_str());
+  Serial.printf("[Web] LAN dashboard: http://%s/\n", WiFi.localIP().toString().c_str());
 }
 
 void checkPortalButton() {
   if (digitalRead(PORTAL_BUTTON_PIN) == LOW) {
     if (btnPressStartMs == 0) btnPressStartMs = millis();
     else if (millis() - btnPressStartMs >= BUTTON_HOLD_PORTAL_MS) {
-      Serial.println("[Button] FLASH held 3s -> rebooting into Wi-Fi portal!");
+      Serial.println("[Button] FLASH held 3s -> portal!");
       requestPortalReboot();
     }
   } else {
@@ -536,21 +645,18 @@ void checkPortalButton() {
 }
 
 void maintainWiFi() {
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiLostSinceMs = 0;
-    return;
-  }
+  if (WiFi.status() == WL_CONNECTED) { wifiLostSinceMs = 0; return; }
   unsigned long now = millis();
   if (wifiLostSinceMs == 0) {
     wifiLostSinceMs = now;
-    Serial.println("[WiFi] Connection lost — attempting silent reconnect...");
+    Serial.println("[WiFi] Lost — reconnecting...");
   }
   if (now - lastWifiRetryMs >= WIFI_RETRY_INTERVAL_MS) {
     lastWifiRetryMs = now;
     WiFi.reconnect();
   }
   if (now - wifiLostSinceMs >= WIFI_OUTAGE_PORTAL_MS) {
-    Serial.println("[WiFi] Offline > 5 min — rebooting into Wi-Fi setup portal!");
+    Serial.println("[WiFi] Offline > 5 min -> portal!");
     requestPortalReboot();
   }
 }
@@ -561,14 +667,15 @@ void setup() {
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, HIGH);
   delay(400);
-  Serial.println("\n=== Badvel Police CCTV NodeMCU v3 (Wi-Fi Portal Edition) ===");
+  Serial.println("\n=== Badvel Police CCTV NodeMCU v3 (Generic Portal Firmware) ===");
 
   if (!LittleFS.begin()) {
-    Serial.println("[FS] LittleFS mount failed — formatting...");
+    Serial.println("[FS] Formatting LittleFS...");
     LittleFS.format();
     LittleFS.begin();
   }
   loadConfig();
+  loadCameras();
 
   bool forcePortal = false;
   if (LittleFS.exists(PORTAL_FLAG)) {
@@ -589,7 +696,7 @@ void loop() {
   unsigned long now = millis();
   if (WiFi.status() == WL_CONNECTED && (!firstPushDone || now - lastPingMs >= PING_INTERVAL_MS)) {
     lastPingMs = now;
-    Serial.printf("\n[Ping] Sweep started (free heap: %u B)\n", ESP.getFreeHeap());
+    Serial.printf("\n[Ping] Sweep (%u cams, heap=%u B)\n", (unsigned)numCameras, ESP.getFreeHeap());
     bool changed = runPingSweep();
 
     if (!firstPushDone || changed || (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {
@@ -600,7 +707,7 @@ void loop() {
       }
       pushToAppsScript();
     } else {
-      Serial.println("[GitHub] No status change — skipping commit.");
+      Serial.println("[GitHub] No change — skipping commit.");
     }
   }
   delay(20);

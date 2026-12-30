@@ -1,0 +1,17 @@
+{
+  "name": "Badvel Police CCTV Monitor",
+  "version": "1.0.0",
+  "home_assistant_domain": "esphome",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP8266",
+      "parts": [
+        {
+          "path": "badvel_cctv_ping.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

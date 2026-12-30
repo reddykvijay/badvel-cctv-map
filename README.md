@@ -21,22 +21,18 @@ Mobile-friendly Leaflet map displaying **Badvel Town Police CCTV** cameras by GP
 1. GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
 2. **Repository access:** Select **Only select repositories** → `reddykvijay/badvel-cctv-map`.
 3. **Permissions:** **Contents → Read and write** (leave everything else off).
-4. Copy the `github_pat_...` token into `secrets.h`.
+4. Copy the `github_pat_...` token — you'll paste it into the **`Badvel-CCTV-Setup`** phone portal right after flashing.
 
-### 3. Flash NodeMCU v3 (ESP8266) — With Wi-Fi Reconnection Portal
-1. Open Arduino IDE → **Preferences → Additional Boards Manager URLs**, add:
-   `https://arduino.esp8266.com/stable/package_esp8266com_index.json`
-2. **Boards Manager:** install **esp8266 by ESP8266 Community** (v3.x) → select:
-   - **Board:** `NodeMCU 1.0 (ESP-12E Module)`
-   - **Flash Size:** `4MB (FS:2MB OTA:~1019KB)` *(required for LittleFS config storage)*
-3. **Library Manager:** install:
-   - **`ESP8266Ping`** (by `dancol90`)
-   - **`WiFiManager`** (by `tzapu`)
-4. Copy `secrets.h.example` → `secrets.h` locally and fill in **`CAMERA_IPS[]`** (your private LAN IPs from the Google Sheet). Wi-Fi & GitHub Token can be left blank in `secrets.h` and entered right from your phone!
-5. Upload & open **Serial Monitor at 115200 baud**.
-6. **Configure from your phone:** connect to Wi-Fi hotspot **`Badvel-CCTV-Setup`** (password: **`badvelcctv`**) → open **`http://192.168.4.1`** → select your control room Wi-Fi, paste your `GITHUB_TOKEN`, and click **Save**.
+### 3. Flash NodeMCU v3 (ESP8266) — One-Click Browser Flasher (No Arduino IDE!)
+1. Open **`https://reddykvijay.github.io/badvel-cctv-map/flash.html`** in **Chrome** or **Edge** on a computer.
+2. Plug your NodeMCU v3 into USB (data cable; CH340/CP2102 driver), click **Connect & Flash NodeMCU v3**, select its COM port, and wait ~40 seconds.
+   - *CLI alternative:* `esptool --chip esp8266 --baud 460800 write_flash 0x0 firmware/badvel_cctv_ping.bin`
+   - *Arduino IDE alternative:* Open `nodemcu/badvel_cctv_ping/badvel_cctv_ping.ino` (`NodeMCU 1.0 (ESP-12E Module)`, Flash Size **`4MB (FS:2MB OTA:~1019KB)`**, libraries **`ESP8266Ping`** + **`WiFiManager`**). No `secrets.h` needed!
+3. **Configure everything from your phone:**
+   - Connect to hotspot **`Badvel-CCTV-Setup`** (password: **`badvelcctv`**) → open **`http://192.168.4.1`** → pick your control room Wi-Fi, paste your `GITHUB_TOKEN`, and tap **Save**.
+   - Once online, open **`http://<nodemcu-ip>/`** on the control room Wi-Fi → tap **Edit Cameras / IPs** → add your private LAN IPs (`CamID,Zone,Landmark,Lat,Lng,PrivateIP`, up to 60 cameras) → tap **Save & Ping Now**.
    - **Auto-recovery:** If Wi-Fi drops for 5+ min (or fails on boot), the portal opens for 3 minutes and auto-reboots to retry saved Wi-Fi.
-   - **Force setup portal anytime:** Hold the built-in **`FLASH`** button (`D3` / `GPIO0`) on the NodeMCU v3 for **3 seconds**, or click **Open Wi-Fi Setup Portal** on the local LAN dashboard (`http://<nodemcu-ip>/`).
+   - **Force setup portal anytime:** Hold the built-in **`FLASH`** button (`D3` / `GPIO0`) for **3 seconds**, or click **Wi-Fi Setup Portal** on the local LAN dashboard.
 
 ### Scaling to All 60 Cameras
-Add each camera's row to the `cameras[]` array in `badvel_cctv_ping.ino` as you collect the remaining IPs. For all 60 cameras, ESP8266 heap is sufficient (~10–12 KB JSON), or you can increase `j.reserve(2400)` to `j.reserve(8500)` and monitor `ESP.getFreeHeap()` in Serial Monitor.
+No recompiling needed — paste additional lines (`BVL-CAM-14,...`) right into **`http://<nodemcu-ip>/cameras`** (supports up to **60 cameras** in `LittleFS`). Private LAN IPs stay strictly inside NodeMCU flash and are never pushed to GitHub.

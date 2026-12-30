@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>Flash NodeMCU v3 — Badvel Police CCTV</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 640px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    h1 { font-size: 20px; margin-bottom: 6px; }
+    .sub { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+    .flash-box {
+      background: #0f172a;
+      border: 1px dashed #38bdf8;
+      border-radius: 12px;
+      padding: 22px;
+      text-align: center;
+      margin-bottom: 20px;
+    }
+    esp-web-install-button button {
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 13px 26px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    esp-web-install-button button:hover { background: #0369a1; }
+    .note { font-size: 11px; color: var(--muted); margin-top: 10px; }
+    .badge {
+      display: inline-block;
+      background: rgba(16, 185, 129, 0.15);
+      color: var(--ok);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h2 { font-size: 14px; color: var(--accent); margin: 14px 0 8px; }
+    ol { padding-left: 20px; font-size: 13px; color: #cbd5e1; line-height: 1.65; }
+    code {
+      background: #1e293b;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+    pre {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 11.5px;
+      overflow-x: auto;
+      margin-top: 6px;
+      color: #e2e8f0;
+    }
+    .links {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .links a { color: var(--accent); text-decoration: none; font-weight: 600; }
+    .warn-box {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">v1.0.0 · Generic Zero-Secrets Firmware (.bin)</div>
+    <h1>Flash NodeMCU v3 (ESP8266) — Badvel CCTV</h1>
+    <p class="sub">Install the pre-compiled firmware straight from Chrome or Edge — no Arduino IDE needed. Contains <b>zero</b> Wi-Fi passwords, tokens, or camera IPs.</p>
+
+    <div class="flash-box">
+      <esp-web-install-button manifest="./firmware/manifest.json">
+        <button slot="activate">Connect &amp; Flash NodeMCU v3</button>
+        <span slot="unsupported">Your browser does not support Web Serial. Open this page in <b>Chrome</b> or <b>Edge</b> on a computer.</span>
+        <span slot="not-allowed">Web Serial requires HTTPS or localhost.</span>
+      </esp-web-install-button>
+      <p class="note">Plug NodeMCU v3 into USB (CH340 or CP2102 data cable) → select its COM/serial port → wait ~40 seconds.</p>
+    </div>
+
+    <h2>After Flashing — Configure from Your Phone</h2>
+    <ol>
+      <li>Connect your phone to Wi-Fi hotspot <code>Badvel-CCTV-Setup</code> (password: <code>badvelcctv</code>).</li>
+      <li>Open <code>http://192.168.4.1</code> → choose your control room Wi-Fi, paste your Fine-Grained GitHub PAT (<code>github_pat_...</code>), and tap <b>Save</b>.</li>
+      <li>Once connected, open <code>http://&lt;nodemcu-ip&gt;/</code> on the control room Wi-Fi → tap <b>Edit Cameras / IPs</b> → enter your private LAN IPs (stays only inside the NodeMCU flash!) → tap <b>Save &amp; Ping Now</b>.</li>
+      <li>To reopen Wi-Fi setup anytime, hold the built-in <b>FLASH</b> button (<code>D3</code>/<code>GPIO0</code>) for <b>3 seconds</b>.</li>
+    </ol>
+
+    <h2>Alternative: Download .bin / Flash via esptool</h2>
+    <pre>esptool --chip esp8266 --baud 460800 write_flash 0x0 badvel_cctv_ping.bin</pre>
+    <div class="warn-box">
+      <b>Tip:</b> If the port doesn't appear, install the <b>CH340</b> USB-serial driver (common on NodeMCU v3 LoLin boards) and make sure you're using a data cable, not a charge-only cable.
+    </div>
+
+    <div class="links">
+      <a href="./">← Live CCTV Map</a>
+      <a href="./firmware/badvel_cctv_ping.bin" download>⬇ Download .bin</a>
+      <a href="https://github.com/reddykvijay/badvel-cctv-map" target="_blank" rel="noopener">GitHub Repo ↗</a>
+    </div>
+  </div>
+</body>
+</html>
