@@ -536,7 +536,7 @@ String htmlEsc(const char* s) {
 void handleRoot() {
   String h;
   h.reserve(2400);
-  h += "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>";
+  h += "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
   h += "<title>Badvel CCTV NodeMCU</title><style>";
   h += "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}";
   h += "h2{margin:0 0 6px;font-size:18px}.meta{color:#94a3b8;font-size:12px;margin-bottom:12px}";
@@ -546,32 +546,32 @@ void handleRoot() {
   h += "table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left}";
   h += ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}.n{color:#94a3b8}</style></head><body>";
   h += "<h2>Badvel CCTV Monitor (LAN)</h2>";
-  h += "<div class='meta'>Wi-Fi: " + WiFi.SSID() + " (" + String(WiFi.RSSI()) + " dBm) · ";
-  h += "Cams: " + String(numCameras) + " · GitHub HTTP: " + String(lastGithubCode) + " · ";
+  h += "<div class='meta'>Wi-Fi: " + WiFi.SSID() + " (" + String(WiFi.RSSI()) + " dBm) &middot; ";
+  h += "Cams: " + String(numCameras) + " &middot; GitHub: " + (strlen(cfg.ghToken) == 0 ? String("No Token") : ("HTTP " + String(lastGithubCode))) + " &middot; ";
   h += "Heap: " + String(ESP.getFreeHeap()) + " B</div>";
   h += "<div class='btns'>";
   h += "<form method='POST' action='/ping'><button>Ping &amp; Push Now</button></form>";
   h += "<a class='btn edit' href='/cameras'>Edit Cameras / IPs</a>";
   h += "<form method='POST' action='/portal'><button class='warn'>Wi-Fi Setup Portal</button></form></div>";
-  h += "<div class='meta'>Private IPs stay inside this NodeMCU only — never pushed to GitHub.</div>";
+  h += "<div class='meta'>Private IPs stay inside this NodeMCU only &mdash; never pushed to GitHub.</div>";
   h += "<table><tr><th>ID</th><th>Landmark</th><th>Local IP</th><th>Status</th><th>ms</th></tr>";
   for (size_t i = 0; i < numCameras; i++) {
     bool hasIp = strlen(cameras[i].ip) > 0;
     const char* cls = !hasIp ? "n" : (!cameras[i].known ? "p" : (cameras[i].online ? "ok" : "err"));
     const char* lbl = !hasIp ? "NO IP" : (!cameras[i].known ? "PENDING" : (cameras[i].online ? "ONLINE" : "OFFLINE"));
     h += "<tr><td>" + htmlEsc(cameras[i].id) + "</td><td>" + htmlEsc(cameras[i].landmark) + "</td>";
-    h += "<td>" + (hasIp ? htmlEsc(cameras[i].ip) : String("—")) + "</td><td class='" + cls + "'>" + lbl + "</td>";
-    h += "<td>" + (hasIp && cameras[i].online && cameras[i].latencyMs >= 0 ? String(cameras[i].latencyMs) : "—") + "</td></tr>";
+    h += "<td>" + (hasIp ? htmlEsc(cameras[i].ip) : String("&mdash;")) + "</td><td class='" + cls + "'>" + lbl + "</td>";
+    h += "<td>" + (hasIp && cameras[i].online && cameras[i].latencyMs >= 0 ? String(cameras[i].latencyMs) : "&mdash;") + "</td></tr>";
   }
   h += "</table></body></html>";
-  server.send(200, "text/html", h);
+  server.send(200, "text/html; charset=utf-8", h);
 }
 
 void handleCamerasGet() {
   String csv = readCamerasCsv();
   String h;
   h.reserve(csv.length() + 1000);
-  h += "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>";
+  h += "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
   h += "<title>Edit Cameras & IPs</title><style>";
   h += "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}";
   h += "textarea{width:100%;height:340px;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:10px;font-family:monospace;font-size:12px;box-sizing:border-box}";
@@ -581,8 +581,8 @@ void handleCamerasGet() {
   h += "<p class='note'>One camera per line (max 60):<br><code>CamID,Zone,Landmark,Lat,Lng,PrivateIP</code><br>";
   h += "IPs are saved only inside NodeMCU flash and never uploaded to GitHub.</p>";
   h += "<form method='POST' action='/cameras'><textarea name='csv'>" + htmlEsc(csv.c_str()) + "</textarea><br>";
-  h += "<button type='submit'>Save &amp; Ping Now</button><a class='back' href='/'>← Back</a></form></body></html>";
-  server.send(200, "text/html", h);
+  h += "<button type='submit'>Save &amp; Ping Now</button><a class='back' href='/'>&larr; Back</a></form></body></html>";
+  server.send(200, "text/html; charset=utf-8", h);
 }
 
 void handleCamerasPost() {
