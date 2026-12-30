@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>Badvel Police CCTV — Live Status Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --online: #10b981;
+      --online-bg: rgba(16, 185, 129, 0.16);
+      --offline: #ef4444;
+      --offline-bg: rgba(239, 68, 68, 0.18);
+      --pending: #f59e0b;
+      --pending-bg: rgba(245, 158, 11, 0.16);
+      --noip: #64748b;
+      --noip-bg: rgba(100, 116, 139, 0.2);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+    }
+
+    #app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* Top Header */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      z-index: 1000;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 8px;
+      background: linear-gradient(135deg, #0284c7, #1d4ed8);
+      display: grid; place-items: center; font-size: 17px; flex-shrink: 0;
+    }
+    .brand h1 { font-size: 15px; font-weight: 700; white-space: nowrap; }
+    .brand p { font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+    .kpi-row {
+      margin-left: auto;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      min-width: 62px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+    .kpi:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .kpi.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .kpi .num { font-size: 15px; font-weight: 800; line-height: 1.1; }
+    .kpi .lbl { font-size: 9px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+    .kpi.online .num { color: var(--online); }
+    .kpi.offline .num { color: var(--offline); }
+    .kpi.pending .num { color: var(--pending); }
+    .kpi.noip .num { color: #cbd5e1; }
+
+    /* Main Layout */
+    main { flex: 1; display: flex; min-height: 0; position: relative; }
+
+    aside {
+      width: 310px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      z-index: 500;
+    }
+    .side-controls {
+      padding: 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .search-box {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--accent); }
+
+    .device-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid #1e293b;
+      border-radius: 6px;
+      padding: 6px 8px;
+      gap: 6px;
+    }
+    .refresh-btn {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .refresh-btn:hover { background: #273549; }
+
+    #camList {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .cam-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .cam-card:hover { border-color: var(--accent); background: #243247; }
+    .cam-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .cam-id { font-weight: 700; font-size: 13px; color: #e2e8f0; }
+    .badge {
+      font-size: 10px; font-weight: 700; text-transform: uppercase;
+      padding: 2px 7px; border-radius: 999px; letter-spacing: 0.3px;
+    }
+    .badge.online { color: var(--online); background: var(--online-bg); }
+    .badge.offline { color: var(--offline); background: var(--offline-bg); }
+    .badge.pending { color: var(--pending); background: var(--pending-bg); }
+    .badge.no_ip { color: #cbd5e1; background: var(--noip-bg); }
+    .cam-loc { font-size: 12px; color: #cbd5e1; margin-top: 3px; }
+    .cam-meta { font-size: 10px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; }
+
+    /* Map */
+    #mapWrap { flex: 1; position: relative; min-width: 0; }
+    #map { width: 100%; height: 100%; background: #0f172a; }
+
+    .map-fab {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 600;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .map-btn {
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+    }
+    .map-btn:hover { border-color: var(--accent); }
+
+    .drawer-toggle {
+      display: none;
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 700;
+      background: var(--accent);
+      color: #0b1120;
+      border: none;
+      border-radius: 999px;
+      padding: 9px 18px;
+      font-weight: 700;
+      font-size: 13px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+      cursor: pointer;
+    }
+
+    .privacy-note {
+      font-size: 10px;
+      color: var(--muted);
+      padding: 6px 10px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      background: rgba(11, 17, 32, 0.85);
+    }
+
+    /* Custom Leaflet markers */
+    .cam-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 8px;
+      font-weight: 800;
+      color: #0b1120;
+      position: relative;
+    }
+    .cam-dot.online { background: var(--online); }
+    .cam-dot.offline { background: var(--offline); }
+    .cam-dot.offline::after {
+      content: "";
+      position: absolute;
+      inset: -6px;
+      border-radius: 50%;
+      border: 2px solid var(--offline);
+      animation: pulse 1.6s infinite;
+    }
+    .cam-dot.pending { background: var(--pending); }
+    .cam-dot.no_ip { background: var(--noip); color: #fff; }
+    @keyframes pulse {
+      0% { transform: scale(0.8); opacity: 0.9; }
+      100% { transform: scale(1.7); opacity: 0; }
+    }
+
+    /* Popup dark style */
+    .leaflet-popup-content-wrapper {
+      background: #111827;
+      color: #f1f5f9;
+      border: 1px solid #334155;
+      border-radius: 10px;
+    }
+    .leaflet-popup-tip { background: #111827; }
+    .pop-title { font-size: 14px; font-weight: 800; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+    .pop-row { font-size: 12px; color: #cbd5e1; margin-top: 3px; }
+    .pop-row b { color: #94a3b8; font-weight: 600; }
+    .pop-link {
+      display: inline-block; margin-top: 8px; font-size: 11px; font-weight: 700;
+      color: #38bdf8; text-decoration: none;
+    }
+
+    @media (max-width: 768px) {
+      header { padding: 8px 10px; gap: 8px; }
+      .kpi-row { margin-left: 0; width: 100%; justify-content: space-between; }
+      .kpi { flex: 1; min-width: 0; padding: 4px 4px; }
+      aside {
+        position: absolute;
+        inset: auto 0 0 0;
+        width: 100%;
+        height: 58%;
+        border-right: none;
+        border-top: 1px solid var(--border);
+        border-radius: 16px 16px 0 0;
+        transform: translateY(105%);
+        transition: transform 0.25s ease;
+      }
+      aside.open { transform: translateY(0); }
+      .drawer-toggle { display: block; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">
+        <div class="brand-icon">📷</div>
+        <div>
+          <h1>Badvel Police CCTV — Live Map</h1>
+          <p id="lastUpdated">Loading status.json…</p>
+        </div>
+      </div>
+      <div class="kpi-row">
+        <div class="kpi active" data-filter="all"><div class="num" id="kTotal">0</div><div class="lbl">Total</div></div>
+        <div class="kpi online" data-filter="online"><div class="num" id="kOnline">0</div><div class="lbl">Online</div></div>
+        <div class="kpi offline" data-filter="offline"><div class="num" id="kOffline">0</div><div class="lbl">Offline</div></div>
+        <div class="kpi pending" data-filter="pending"><div class="num" id="kPending">0</div><div class="lbl">Pending</div></div>
+        <div class="kpi noip" data-filter="no_ip"><div class="num" id="kNoIp">0</div><div class="lbl">No IP</div></div>
+      </div>
+    </header>
+
+    <main>
+      <aside id="sidebar">
+        <div class="side-controls">
+          <input id="searchBox" class="search-box" type="search" placeholder="Search Cam ID, landmark, road…" />
+          <div class="device-strip">
+            <span id="deviceInfo">NodeMCU v3: waiting…</span>
+            <button id="refreshBtn" class="refresh-btn">↻ Refresh</button>
+          </div>
+        </div>
+        <div id="camList"></div>
+        <div class="privacy-note">Internal LAN IPs are intentionally hidden on this public status map.</div>
+      </aside>
+
+      <div id="mapWrap">
+        <div id="map"></div>
+        <div class="map-fab">
+          <button id="fitBtn" class="map-btn">⌖ Fit All</button>
+          <button id="layerBtn" class="map-btn">🛰 Satellite</button>
+        </div>
+        <button id="drawerBtn" class="drawer-toggle">▲ Camera List</button>
+      </div>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script>
+    const STATUS_URL = "./status.json";
+    const REFRESH_MS = 60000;
+
+    const map = L.map("map", { zoomControl: true }).setView([14.7372, 79.0545], 15);
+    const osmLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 20,
+      attribution: "&copy; OpenStreetMap"
+    }).addTo(map);
+    const satLayer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+      maxZoom: 19,
+      attribution: "Esri Satellite"
+    });
+    let usingSat = false;
+    document.getElementById("layerBtn").addEventListener("click", (e) => {
+      if (usingSat) {
+        map.removeLayer(satLayer);
+        osmLayer.addTo(map);
+        e.target.textContent = "🛰 Satellite";
+      } else {
+        map.removeLayer(osmLayer);
+        satLayer.addTo(map);
+        e.target.textContent = "🗺 Street";
+      }
+      usingSat = !usingSat;
+    });
+
+    const markersGroup = L.layerGroup().addTo(map);
+    let allCameras = [];
+    let markerById = {};
+    let activeFilter = "all";
+    let firstLoad = true;
+
+    const STATUS_LABEL = {
+      online: "Online",
+      offline: "Offline",
+      pending: "Awaiting Ping",
+      no_ip: "No IP Yet"
+    };
+
+    function escapeHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]
+      ));
+    }
+
+    // Spread cameras sharing the same pole GPS slightly so every marker is clickable.
+    function computeDisplayCoords(cams) {
+      const groups = new Map();
+      cams.forEach((c) => {
+        if (typeof c.lat !== "number" || typeof c.lng !== "number") return;
+        const key = `${c.lat.toFixed(4)}_${c.lng.toFixed(4)}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      });
+      const coords = {};
+      groups.forEach((list) => {
+        if (list.length === 1) {
+          coords[list[0].id] = [list[0].lat, list[0].lng];
+          return;
+        }
+        const radius = 0.00014; // ~15m visual ring around shared pole
+        list.forEach((c, i) => {
+          const angle = (2 * Math.PI * i) / list.length - Math.PI / 2;
+          coords[c.id] = [
+            c.lat + radius * Math.sin(angle),
+            c.lng + radius * Math.cos(angle)
+          ];
+        });
+      });
+      return coords;
+    }
+
+    function render() {
+      const q = document.getElementById("searchBox").value.trim().toLowerCase();
+      const filtered = allCameras.filter((c) => {
+        const matchStatus = activeFilter === "all" || c.status === activeFilter;
+        const matchText = !q ||
+          c.id.toLowerCase().includes(q) ||
+          (c.landmark || "").toLowerCase().includes(q) ||
+          (c.zone || "").toLowerCase().includes(q);
+        return matchStatus && matchText;
+      });
+
+      const listEl = document.getElementById("camList");
+      listEl.innerHTML = "";
+      markersGroup.clearLayers();
+      markerById = {};
+
+      const displayCoords = computeDisplayCoords(filtered);
+      const bounds = [];
+
+      filtered.forEach((c) => {
+        const st = c.status || "no_ip";
+        const num = (c.id.match(/(\d+)$/) || ["", ""])[1];
+        const dc = displayCoords[c.id];
+
+        if (dc) {
+          const icon = L.divIcon({
+            className: "",
+            html: `<div class="cam-dot ${st}" title="${escapeHtml(c.id)}">${escapeHtml(num)}</div>`,
+            iconSize: [18, 18],
+            iconAnchor: [9, 9]
+          });
+          const gmaps = `https://www.google.com/maps?q=${c.lat},${c.lng}`;
+          const popupHtml = `
+            <div class="pop-title">${escapeHtml(c.id)} <span class="badge ${st}">${STATUS_LABEL[st] || st}</span></div>
+            <div class="pop-row"><b>Landmark:</b> ${escapeHtml(c.landmark)}</div>
+            <div class="pop-row"><b>Zone:</b> ${escapeHtml(c.zone)}</div>
+            <div class="pop-row"><b>GPS:</b> ${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}</div>
+            <div class="pop-row"><b>Latency:</b> ${c.latency_ms != null ? c.latency_ms + " ms" : "—"}</div>
+            <div class="pop-row"><b>Last Seen:</b> ${c.last_seen ? escapeHtml(c.last_seen) : "—"}</div>
+            <a class="pop-link" href="${gmaps}" target="_blank" rel="noopener">Open in Google Maps ↗</a>
+          `;
+          const m = L.marker(dc, { icon }).bindPopup(popupHtml).addTo(markersGroup);
+          markerById[c.id] = m;
+          bounds.push(dc);
+        }
+
+        const card = document.createElement("div");
+        card.className = "cam-card";
+        card.innerHTML = `
+          <div class="cam-top">
+            <span class="cam-id">${escapeHtml(c.id)}</span>
+            <span class="badge ${st}">${STATUS_LABEL[st] || st}</span>
+          </div>
+          <div class="cam-loc">${escapeHtml(c.landmark)} · ${escapeHtml(c.zone)}</div>
+          <div class="cam-meta">
+            <span>${c.latency_ms != null ? c.latency_ms + " ms" : "No ping yet"}</span>
+            <span>${c.last_seen ? escapeHtml(c.last_seen) : (c.has_ip ? "IP configured" : "IP pending")}</span>
+          </div>
+        `;
+        card.addEventListener("click", () => {
+          const m = markerById[c.id];
+          if (m) {
+            map.flyTo(m.getLatLng(), 18, { duration: 0.6 });
+            m.openPopup();
+          }
+          if (window.innerWidth <= 768) {
+            document.getElementById("sidebar").classList.remove("open");
+            document.getElementById("drawerBtn").textContent = "▲ Camera List";
+          }
+        });
+        listEl.appendChild(card);
+      });
+
+      if (firstLoad && bounds.length) {
+        map.fitBounds(bounds, { padding: [45, 45] });
+        firstLoad = false;
+      }
+      window.__lastBounds = bounds;
+    }
+
+    function updateSummary(data) {
+      const cams = data.cameras || [];
+      const counts = { total: cams.length, online: 0, offline: 0, pending: 0, no_ip: 0 };
+      cams.forEach((c) => {
+        if (counts[c.status] !== undefined) counts[c.status]++;
+      });
+      document.getElementById("kTotal").textContent = counts.total;
+      document.getElementById("kOnline").textContent = counts.online;
+      document.getElementById("kOffline").textContent = counts.offline;
+      document.getElementById("kPending").textContent = counts.pending;
+      document.getElementById("kNoIp").textContent = counts.no_ip;
+
+      const updatedText = data.updated_ist || (data.updated_at ? new Date(data.updated_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "Awaiting first NodeMCU ping");
+      document.getElementById("lastUpdated").textContent = `Last update: ${updatedText}`;
+
+      const dev = data.device || {};
+      const rssiStr = dev.rssi != null ? ` (${dev.rssi} dBm)` : "";
+      document.getElementById("deviceInfo").textContent =
+        dev.online ? `🟢 NodeMCU online${rssiStr}` : `🟡 NodeMCU awaiting push`;
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch(`${STATUS_URL}?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        allCameras = data.cameras || [];
+        updateSummary(data);
+        render();
+      } catch (err) {
+        document.getElementById("lastUpdated").textContent = `Status load error: ${err.message}`;
+      }
+    }
+
+    document.querySelectorAll(".kpi").forEach((el) => {
+      el.addEventListener("click", () => {
+        document.querySelectorAll(".kpi").forEach((k) => k.classList.remove("active"));
+        el.classList.add("active");
+        activeFilter = el.dataset.filter;
+        render();
+      });
+    });
+    document.getElementById("searchBox").addEventListener("input", render);
+    document.getElementById("refreshBtn").addEventListener("click", loadStatus);
+    document.getElementById("fitBtn").addEventListener("click", () => {
+      if (window.__lastBounds && window.__lastBounds.length) {
+        map.fitBounds(window.__lastBounds, { padding: [45, 45] });
+      }
+    });
+    document.getElementById("drawerBtn").addEventListener("click", (e) => {
+      const sb = document.getElementById("sidebar");
+      sb.classList.toggle("open");
+      e.target.textContent = sb.classList.contains("open") ? "▼ Hide List" : "▲ Camera List";
+    });
+
+    loadStatus();
+    setInterval(loadStatus, REFRESH_MS);
+  </script>
+</body>
+</html>

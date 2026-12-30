@@ -1,0 +1,165 @@
+{
+  "project": "Badvel Town Police CCTV Live Map",
+  "unit": "Badvel Police Department",
+  "updated_at": null,
+  "updated_ist": "Awaiting first NodeMCU v3 ping",
+  "device": {
+    "id": "nodemcu-ctrl-room-01",
+    "online": false,
+    "rssi": null,
+    "ip_count": 4,
+    "heartbeat_min": 15
+  },
+  "summary": {
+    "total": 13,
+    "online": 0,
+    "offline": 0,
+    "pending": 4,
+    "no_ip": 9
+  },
+  "cameras": [
+    {
+      "id": "BVL-CAM-01",
+      "zone": "Mydukuru Road",
+      "landmark": "Near TTD",
+      "lat": 14.7396402,
+      "lng": 79.059663,
+      "has_ip": true,
+      "status": "pending",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-02",
+      "zone": "Mydukuru Road",
+      "landmark": "Near TTD",
+      "lat": 14.7396402,
+      "lng": 79.0596631,
+      "has_ip": true,
+      "status": "pending",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-03",
+      "zone": "Mydukuru Road",
+      "landmark": "PLN Complex in",
+      "lat": 14.7388591,
+      "lng": 79.0551214,
+      "has_ip": true,
+      "status": "pending",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-04",
+      "zone": "Mydukuru Road",
+      "landmark": "PLN Complex out",
+      "lat": 14.7388591,
+      "lng": 79.0551214,
+      "has_ip": true,
+      "status": "pending",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-05",
+      "zone": "Mydukuru Road",
+      "landmark": "Market Out",
+      "lat": 14.7385543,
+      "lng": 79.0540743,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-06",
+      "zone": "Mydukuru Road",
+      "landmark": "Market in",
+      "lat": 14.7385543,
+      "lng": 79.0540743,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-07",
+      "zone": "Mydukuru Road",
+      "landmark": "SBVR",
+      "lat": 14.7378088,
+      "lng": 79.0516121,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-08",
+      "zone": "Mydukuru Road",
+      "landmark": "SBVR",
+      "lat": 14.7378088,
+      "lng": 79.0516121,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-09",
+      "zone": "Mydukuru Road",
+      "landmark": "Guntapalli",
+      "lat": 14.7349473,
+      "lng": 79.047696,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-10",
+      "zone": "Mydukuru Road",
+      "landmark": "Guntapalli",
+      "lat": 14.7349473,
+      "lng": 79.047696,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-11",
+      "zone": "Mydukuru Road",
+      "landmark": "Guntapalli",
+      "lat": 14.7349473,
+      "lng": 79.047696,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-12",
+      "zone": "Mydukuru Road",
+      "landmark": "Kummari Kottali",
+      "lat": 14.7337671,
+      "lng": 79.046199,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    },
+    {
+      "id": "BVL-CAM-13",
+      "zone": "Mydukuru Road",
+      "landmark": "Kummari Kottali",
+      "lat": 14.7337671,
+      "lng": 79.046199,
+      "has_ip": false,
+      "status": "no_ip",
+      "latency_ms": null,
+      "last_seen": null
+    }
+  ]
+}
