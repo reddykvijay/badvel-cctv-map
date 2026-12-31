@@ -1,6 +1,6 @@
 {
   "name": "Badvel Police CCTV Monitor (ESP32-C3)",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "home_assistant_domain": "esphome",
   "new_install_prompt_erase": false,
   "builds": [

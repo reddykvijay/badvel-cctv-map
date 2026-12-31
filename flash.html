@@ -133,15 +133,15 @@
 
     <div class="board-grid">
       <div class="flash-box primary">
-        <div class="badge">RECOMMENDED &middot; v2.0.0 &middot; ~200 KB Free RAM</div>
+        <div class="badge">RECOMMENDED &middot; v2.1.0 &middot; ntfy.sh Smart Alerts</div>
         <div class="flash-title">ESP32-C3 (SuperMini / DevKit, 4 MB Flash)</div>
-        <div class="flash-meta">Hardware mbedTLS &middot; Effortless Google Sheet CSV Sync + GitHub Push &middot; Up to 100 cameras</div>
+        <div class="flash-meta">~266 KB Free RAM &middot; Google Sheet CSV Sync &middot; GitHub Push &middot; Grouped Power-Cut Alerts</div>
         <esp-web-install-button manifest="./firmware/manifest_c3.json">
           <button slot="activate">Connect &amp; Flash ESP32-C3</button>
           <span slot="unsupported">Open this page in <b>Chrome</b> or <b>Edge</b> on a computer.</span>
           <span slot="not-allowed">Web Serial requires HTTPS or localhost.</span>
         </esp-web-install-button>
-        <p class="note">Use a USB-C data cable. If the port doesn't flash automatically, hold <b>BOOT</b> (<code>GPIO9</code>), tap <b>RST</b>, release <b>BOOT</b>.</p>
+        <p class="note">Use a USB-C data cable. Upgrading? Do <b>not</b> erase flash — your Wi-Fi, token, and Sheet URL stay saved.</p>
       </div>
 
       <div class="flash-box">
@@ -160,8 +160,8 @@
     <h2>After Flashing — Configure from Your Phone</h2>
     <ol>
       <li>Connect your phone to Wi-Fi hotspot <code>Badvel-CCTV-Setup</code> (password: <code>badvelcctv</code>).</li>
-      <li>Open <code>http://192.168.4.1</code> → choose your control room Wi-Fi, paste your Fine-Grained GitHub PAT (<code>github_pat_...</code>), optionally paste your Google Sheet CSV URL, and tap <b>Save</b>.</li>
-      <li>Once connected, open <code>http://&lt;device-ip&gt;/</code> → tap <b>Edit Cameras / Sheet URL</b> to view/update your Google Sheet CSV URL or manual camera list. Auto-syncs every <b>30 minutes</b>.</li>
+      <li>Open <code>http://192.168.4.1</code> → choose your control room Wi-Fi, paste your Fine-Grained GitHub PAT (<code>github_pat_...</code>), your Google Sheet CSV URL, and an optional random <b>ntfy.sh topic</b> → tap <b>Save</b>.</li>
+      <li>Open <code>http://&lt;device-ip&gt;/</code> → tap <b>Alerts (ntfy.sh)</b> to set your private topic, grouping threshold (default <code>5</code> cams), and tap <b>Send Test Alert</b>.</li>
       <li>To reopen Wi-Fi setup anytime: hold <b>BOOT</b> (<code>GPIO9</code> on ESP32-C3) or <b>FLASH</b> (<code>GPIO0</code> on NodeMCU) for <b>3 seconds</b>.</li>
     </ol>
 

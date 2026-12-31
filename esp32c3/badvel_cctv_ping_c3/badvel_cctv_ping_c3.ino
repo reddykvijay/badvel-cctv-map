@@ -1,26 +1,28 @@
 /*
- * Badvel Town Police CCTV — ESP32-C3 Firmware (v2.0.0)
- * ----------------------------------------------------
- * ZERO secrets, ZERO Sheet URLs, and ZERO private camera IPs baked in!
- *
- * Why ESP32-C3:
- *   - ~200 KB+ free RAM (vs ~28 KB on NodeMCU ESP8266)
- *   - Hardware mbedTLS handles Google Sheets 9.5 KB certs & 7 KB headers effortlessly
- *   - Supports up to 100 cameras smoothly
+ * Badvel Town Police CCTV — ESP32-C3 Firmware (v2.1.0 + ntfy.sh Smart Alerts)
+ * ---------------------------------------------------------------------------
+ * ZERO secrets, ZERO Sheet URLs, ZERO ntfy topics, and ZERO private IPs baked in!
  *
  * Features:
  *   1. Wi-Fi Captive & Reconnection Portal (WiFiManager):
  *        - Hotspot: Badvel-CCTV-Setup (password: badvelcctv) -> http://192.168.4.1
- *        - Configure Wi-Fi, GitHub PAT, Repo, Branch, Sheet CSV URL, Apps Script URL.
+ *        - Configure Wi-Fi, GitHub PAT, Repo, Sheet CSV URL, and ntfy.sh topic.
  *        - 3-min portal timeout auto-reboots (power-cut safe).
  *        - Hold built-in BOOT button (GPIO9) 3s anytime to reopen portal.
- *   2. Google Sheet CSV Auto-Sync (native HTTPClient + strict redirects + RFC-4180):
+ *   2. Smart Grouped Push Alerts via ntfy.sh (zero-token Android/iPhone push!):
+ *        - Dedicated LAN page: http://<esp32-ip>/alerts  (with "Send Test Alert")
+ *        - Alerts ONLY on real transitions (online <-> offline) after 2-strike debounce.
+ *        - Baseline sweep on boot sends 1 low-priority summary instead of flooding 56 alerts.
+ *        - Groups simultaneous outages (>= threshold, default 5) by Zone/Area into ONE
+ *          urgent power/link outage alert (same for mass recoveries!).
+ *        - NO private LAN IPs are ever sent in ntfy notifications.
+ *        - Tap notification on phone -> opens live GitHub Pages map!
+ *   3. Google Sheet CSV Auto-Sync (native HTTPClient + strict redirects + RFC-4180):
  *        - Auto-syncs on boot + every 30 min + "Sync Sheet Now" button.
  *        - Handles quoted "lat, lng" commas AND blank GPS rows (still pings them!).
  *        - Preserves live ping status when (id, ip) are unchanged.
- *   3. Native ESP-IDF LwIP ICMP ping (ping/ping_sock.h) — zero 3rd-party ping library!
- *   4. Pushes public-safe status.json to GitHub API ONLY on status change or 15-min heartbeat.
- *      Private LAN IPs stay strictly inside LittleFS / ESP32 RAM — never pushed to GitHub.
+ *   4. Native ESP-IDF LwIP ICMP ping (ping/ping_sock.h) — up to 100 cameras.
+ *   5. Pushes public-safe status.json to GitHub API ONLY on change or 15-min heartbeat.
  *
  * Build FQBN: esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=min_spiffs
  * Library   : WiFiManager (tzapu)
@@ -45,8 +47,9 @@ const char* CONFIG_FILE        = "/config.cfg";
 const char* CAMERAS_FILE       = "/cameras.csv";
 const char* CAMERAS_TMP        = "/cameras.tmp";
 const char* PORTAL_FLAG        = "/open_portal";
+const char* MAP_URL            = "https://reddykvijay.github.io/badvel-cctv-map/";
 
-const uint8_t PORTAL_BUTTON_PIN = 9;   // Built-in BOOT button on ESP32-C3 (active LOW)
+const uint8_t PORTAL_BUTTON_PIN = 9;   // Built-in BOOT button (active LOW)
 const uint8_t STATUS_LED_PIN    = 8;   // Built-in blue LED on SuperMini (active LOW)
 
 const unsigned long PING_INTERVAL_MS       = 60UL * 1000UL;
@@ -62,13 +65,18 @@ const size_t        MAX_CAMERAS            = 100;
 
 // ── Runtime Config (persisted in LittleFS /config.cfg) ──────────────────────
 struct AppConfig {
-  char ghToken[160];
-  char ghOwner[40];
-  char ghRepo[56];
-  char ghBranch[24];
-  char csvUrl[280];
-  char scriptUrl[220];
-  char nodeSecret[48];
+  char     ghToken[160];
+  char     ghOwner[40];
+  char     ghRepo[56];
+  char     ghBranch[24];
+  char     csvUrl[280];
+  char     scriptUrl[220];
+  char     nodeSecret[48];
+  char     ntfyServer[96];
+  char     ntfyTopic[72];
+  char     ntfyToken[96];
+  bool     alertsEnabled;
+  uint8_t  groupThreshold;
 };
 AppConfig cfg;
 
@@ -103,8 +111,10 @@ unsigned long wifiLostSinceMs = 0;
 unsigned long btnPressStartMs = 0;
 char          lastGithubMsg[120] = "not pushed yet";
 char          lastSheetMsg[120]  = "not synced yet";
+char          lastAlertMsg[120]  = "not sent yet";
 bool          firstPushDone   = false;
 bool          firstSheetTried = false;
+bool          baselineAlerted = false;
 
 // ── Native ESP-IDF ICMP Ping Helper ─────────────────────────────────────────
 struct PingResult {
@@ -122,8 +132,7 @@ static void onPingSuccess(esp_ping_handle_t hdl, void* args) {
 }
 
 static void onPingEnd(esp_ping_handle_t hdl, void* args) {
-  PingResult* r = (PingResult*)args;
-  r->done = true;
+  ((PingResult*)args)->done = true;
 }
 
 bool pingHost(const char* ipStr, uint32_t count, int& avgMs) {
@@ -172,12 +181,17 @@ bool pingHost(const char* ipStr, uint32_t count, int& avgMs) {
 // ── LittleFS Config Helpers ─────────────────────────────────────────────────
 void loadConfig() {
   cfg.ghToken[0] = '\0';
-  strlcpy(cfg.ghOwner,  "reddykvijay",     sizeof(cfg.ghOwner));
-  strlcpy(cfg.ghRepo,   "badvel-cctv-map", sizeof(cfg.ghRepo));
-  strlcpy(cfg.ghBranch, "main",            sizeof(cfg.ghBranch));
+  strlcpy(cfg.ghOwner,    "reddykvijay",      sizeof(cfg.ghOwner));
+  strlcpy(cfg.ghRepo,     "badvel-cctv-map",  sizeof(cfg.ghRepo));
+  strlcpy(cfg.ghBranch,   "main",             sizeof(cfg.ghBranch));
   cfg.csvUrl[0]     = '\0';
   cfg.scriptUrl[0]  = '\0';
   cfg.nodeSecret[0] = '\0';
+  strlcpy(cfg.ntfyServer, "https://ntfy.sh",  sizeof(cfg.ntfyServer));
+  cfg.ntfyTopic[0]  = '\0';
+  cfg.ntfyToken[0]  = '\0';
+  cfg.alertsEnabled  = true;
+  cfg.groupThreshold = 5;
 
   if (!LittleFS.exists(CONFIG_FILE)) return;
   File f = LittleFS.open(CONFIG_FILE, "r");
@@ -189,13 +203,21 @@ void loadConfig() {
     if (eq <= 0) continue;
     String k = line.substring(0, eq);
     String v = line.substring(eq + 1);
-    if (k == "ghToken" && v.length() > 0)       strlcpy(cfg.ghToken, v.c_str(), sizeof(cfg.ghToken));
-    else if (k == "ghOwner" && v.length() > 0)  strlcpy(cfg.ghOwner, v.c_str(), sizeof(cfg.ghOwner));
-    else if (k == "ghRepo" && v.length() > 0)   strlcpy(cfg.ghRepo, v.c_str(), sizeof(cfg.ghRepo));
-    else if (k == "ghBranch" && v.length() > 0) strlcpy(cfg.ghBranch, v.c_str(), sizeof(cfg.ghBranch));
-    else if (k == "csvUrl")                     strlcpy(cfg.csvUrl, v.c_str(), sizeof(cfg.csvUrl));
-    else if (k == "scriptUrl")                  strlcpy(cfg.scriptUrl, v.c_str(), sizeof(cfg.scriptUrl));
-    else if (k == "nodeSecret")                 strlcpy(cfg.nodeSecret, v.c_str(), sizeof(cfg.nodeSecret));
+    if (k == "ghToken" && v.length() > 0)        strlcpy(cfg.ghToken, v.c_str(), sizeof(cfg.ghToken));
+    else if (k == "ghOwner" && v.length() > 0)   strlcpy(cfg.ghOwner, v.c_str(), sizeof(cfg.ghOwner));
+    else if (k == "ghRepo" && v.length() > 0)    strlcpy(cfg.ghRepo, v.c_str(), sizeof(cfg.ghRepo));
+    else if (k == "ghBranch" && v.length() > 0)  strlcpy(cfg.ghBranch, v.c_str(), sizeof(cfg.ghBranch));
+    else if (k == "csvUrl")                      strlcpy(cfg.csvUrl, v.c_str(), sizeof(cfg.csvUrl));
+    else if (k == "scriptUrl")                   strlcpy(cfg.scriptUrl, v.c_str(), sizeof(cfg.scriptUrl));
+    else if (k == "nodeSecret")                  strlcpy(cfg.nodeSecret, v.c_str(), sizeof(cfg.nodeSecret));
+    else if (k == "ntfyServer" && v.length() > 0) strlcpy(cfg.ntfyServer, v.c_str(), sizeof(cfg.ntfyServer));
+    else if (k == "ntfyTopic")                   strlcpy(cfg.ntfyTopic, v.c_str(), sizeof(cfg.ntfyTopic));
+    else if (k == "ntfyToken")                   strlcpy(cfg.ntfyToken, v.c_str(), sizeof(cfg.ntfyToken));
+    else if (k == "alertsEnabled")               cfg.alertsEnabled = (v != "0");
+    else if (k == "groupThreshold") {
+      int thr = v.toInt();
+      cfg.groupThreshold = (thr >= 2 && thr <= 60) ? (uint8_t)thr : 5;
+    }
   }
   f.close();
 }
@@ -210,7 +232,183 @@ void saveConfig() {
   f.printf("csvUrl=%s\n", cfg.csvUrl);
   f.printf("scriptUrl=%s\n", cfg.scriptUrl);
   f.printf("nodeSecret=%s\n", cfg.nodeSecret);
+  f.printf("ntfyServer=%s\n", cfg.ntfyServer);
+  f.printf("ntfyTopic=%s\n", cfg.ntfyTopic);
+  f.printf("ntfyToken=%s\n", cfg.ntfyToken);
+  f.printf("alertsEnabled=%d\n", cfg.alertsEnabled ? 1 : 0);
+  f.printf("groupThreshold=%u\n", (unsigned)cfg.groupThreshold);
   f.close();
+}
+
+// ── Time Sync (IST UTC+5:30) ────────────────────────────────────────────────
+void syncTimeIST() {
+  configTime(19800, 0, "pool.ntp.org", "time.google.com");
+  time_t now = time(nullptr);
+  for (int i = 0; now < 1700000000 && i < 20; i++) {
+    delay(250);
+    now = time(nullptr);
+  }
+}
+
+void getTimestampIST(char* buf, size_t len) {
+  time_t now = time(nullptr);
+  if (now < 1700000000) { snprintf(buf, len, "unsynced"); return; }
+  struct tm* t = localtime(&now);
+  snprintf(buf, len, "%04d-%02d-%02d %02d:%02d",
+           t->tm_year + 1900, t->tm_mon + 1, t->tm_mday,
+           t->tm_hour, t->tm_min);
+}
+
+// ── ntfy.sh Smart Grouped Push Alerts (ZERO private IPs sent!) ──────────────
+bool sendNtfy(const char* title, const char* priority, const char* tags, const String& body) {
+  if (!cfg.alertsEnabled || strlen(cfg.ntfyTopic) == 0) {
+    strlcpy(lastAlertMsg, "alerts disabled / no topic", sizeof(lastAlertMsg));
+    return false;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    strlcpy(lastAlertMsg, "no Wi-Fi", sizeof(lastAlertMsg));
+    return false;
+  }
+
+  String base = cfg.ntfyServer;
+  while (base.endsWith("/")) base.remove(base.length() - 1);
+  String url = base + "/" + cfg.ntfyTopic;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(12000);
+  if (!http.begin(client, url)) {
+    strlcpy(lastAlertMsg, "bad ntfy URL", sizeof(lastAlertMsg));
+    return false;
+  }
+  http.addHeader("Title", title);
+  http.addHeader("Priority", priority);
+  http.addHeader("Tags", tags);
+  http.addHeader("Click", MAP_URL);
+  http.addHeader("Content-Type", "text/plain; charset=utf-8");
+  if (strlen(cfg.ntfyToken) > 0) {
+    http.addHeader("Authorization", String("Bearer ") + cfg.ntfyToken);
+  }
+
+  int code = http.POST(body);
+  if (code == 200) {
+    char nowBuf[20];
+    getTimestampIST(nowBuf, sizeof(nowBuf));
+    snprintf(lastAlertMsg, sizeof(lastAlertMsg), "OK (%s)", nowBuf);
+  } else {
+    snprintf(lastAlertMsg, sizeof(lastAlertMsg), "HTTP %d (%s)", code, http.errorToString(code).c_str());
+  }
+  Serial.printf("[ntfy] %s | %s\n", title, lastAlertMsg);
+  http.end();
+  return (code == 200);
+}
+
+String buildZoneSummary(const int* idxs, size_t count) {
+  struct ZC { const char* name; int cnt; };
+  ZC zones[20];
+  int zCount = 0;
+  for (size_t i = 0; i < count; i++) {
+    const char* zn = strlen(cameras[idxs[i]].zone) > 0 ? cameras[idxs[i]].zone : "Unspecified";
+    int found = -1;
+    for (int z = 0; z < zCount; z++) {
+      if (strcmp(zones[z].name, zn) == 0) { found = z; break; }
+    }
+    if (found >= 0) zones[found].cnt++;
+    else if (zCount < 20) { zones[zCount].name = zn; zones[zCount].cnt = 1; zCount++; }
+  }
+  String out;
+  for (int z = 0; z < zCount; z++) {
+    if (z > 0) out += "\n";
+    out += "• ";
+    out += zones[z].name;
+    out += ": ";
+    out += zones[z].cnt;
+  }
+  return out;
+}
+
+String buildCameraList(const int* idxs, size_t count, bool showLatency) {
+  String out;
+  size_t limit = (count > 12) ? 12 : count;
+  for (size_t i = 0; i < limit; i++) {
+    const Camera& c = cameras[idxs[i]];
+    if (i > 0) out += "\n";
+    out += "• ";
+    out += c.id;
+    if (strlen(c.landmark) > 0) { out += " — "; out += c.landmark; }
+    if (strlen(c.zone) > 0)     { out += " ("; out += c.zone; out += ")"; }
+    if (showLatency && c.latencyMs >= 0) { out += " ["; out += c.latencyMs; out += " ms]"; }
+  }
+  if (count > limit) {
+    out += "\n...and ";
+    out += (count - limit);
+    out += " more (tap to open map)";
+  }
+  return out;
+}
+
+void sendTransitionAlerts(const int* wentDown, size_t downCnt, const int* cameUp, size_t upCnt) {
+  if (!cfg.alertsEnabled || strlen(cfg.ntfyTopic) == 0) return;
+
+  char nowBuf[20];
+  getTimestampIST(nowBuf, sizeof(nowBuf));
+
+  int totalIp = 0, totalOn = 0, totalOff = 0;
+  for (size_t i = 0; i < numCameras; i++) {
+    if (strlen(cameras[i].ip) == 0 || !cameras[i].known) continue;
+    totalIp++;
+    if (cameras[i].online) totalOn++; else totalOff++;
+  }
+
+  // First sweep after boot: send 1 quiet baseline summary (prevents 56-alert storm on reboot!)
+  if (!baselineAlerted) {
+    baselineAlerted = true;
+    String msg = "Badvel CCTV monitor online (" + String(nowBuf) + " IST)\n" +
+                 "Status: " + String(totalOn) + " Online / " + String(totalOff) + " Offline (of " + String(totalIp) + " with IP)\n" +
+                 "Alerts active: only future changes will notify.";
+    sendNtfy("CCTV Monitor Started", "low", "camera,white_check_mark", msg);
+    return;
+  }
+
+  // Down alerts (smart grouped when >= groupThreshold!)
+  if (downCnt > 0) {
+    if (downCnt >= cfg.groupThreshold) {
+      String title = "POWER/LINK OUTAGE: " + String(downCnt) + " Cameras Down";
+      String body = String(downCnt) + " cameras dropped together at " + nowBuf + " IST.\n"
+                    "Affected zones:\n" + buildZoneSummary(wentDown, downCnt) +
+                    "\n\nCameras:\n" + buildCameraList(wentDown, downCnt, false) +
+                    "\n\nCurrent total: " + String(totalOn) + " Online / " + String(totalOff) + " Offline";
+      sendNtfy(title.c_str(), "urgent", "rotating_light,warning", body);
+    } else {
+      String title = (downCnt == 1)
+        ? (String("CCTV DOWN: ") + cameras[wentDown[0]].id)
+        : (String("CCTV DOWN: ") + String(downCnt) + " Cameras");
+      String body = "Offline at " + String(nowBuf) + " IST:\n" +
+                    buildCameraList(wentDown, downCnt, false) +
+                    "\n\nTotal: " + String(totalOn) + " Online / " + String(totalOff) + " Offline";
+      sendNtfy(title.c_str(), "high", "warning,red_circle", body);
+    }
+  }
+
+  // Recovery alerts
+  if (upCnt > 0) {
+    if (upCnt >= cfg.groupThreshold) {
+      String title = "CCTV RECOVERED: " + String(upCnt) + " Cameras Back Online";
+      String body = String(upCnt) + " cameras recovered at " + nowBuf + " IST.\n"
+                    "Zones:\n" + buildZoneSummary(cameUp, upCnt) +
+                    "\n\nCurrent total: " + String(totalOn) + " Online / " + String(totalOff) + " Offline";
+      sendNtfy(title.c_str(), "default", "white_check_mark", body);
+    } else {
+      String title = (upCnt == 1)
+        ? (String("CCTV ONLINE: ") + cameras[cameUp[0]].id)
+        : (String("CCTV ONLINE: ") + String(upCnt) + " Recovered");
+      String body = "Back online at " + String(nowBuf) + " IST:\n" +
+                    buildCameraList(cameUp, upCnt, true) +
+                    "\n\nTotal: " + String(totalOn) + " Online / " + String(totalOff) + " Offline";
+      sendNtfy(title.c_str(), "default", "white_check_mark,green_circle", body);
+    }
+  }
 }
 
 // ── RFC-4180 CSV Field Parser ───────────────────────────────────────────────
@@ -225,9 +423,7 @@ int parseCsvLine(const String& line, String* out, int maxCols) {
         if (line[i] == '"') {
           if (i + 1 < len && line[i + 1] == '"') { field += '"'; i += 2; }
           else { i++; break; }
-        } else {
-          field += line[i++];
-        }
+        } else { field += line[i++]; }
       }
       while (i < len && line[i] != ',') i++;
     } else {
@@ -238,9 +434,7 @@ int parseCsvLine(const String& line, String* out, int maxCols) {
     if (i < len && line[i] == ',') {
       i++;
       if (i == len && col < maxCols) out[col++] = "";
-    } else {
-      break;
-    }
+    } else { break; }
   }
   return col;
 }
@@ -262,8 +456,7 @@ bool parseLatLng(const String& s, double& lat, double& lng) {
   lat = a.toDouble();
   lng = b.toDouble();
   if (lat == 0.0 && lng == 0.0) return false;
-  if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) return false;
-  return true;
+  return (lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0);
 }
 
 int findHeaderCol(const String* cols, int n, const char* p1, const char* p2 = nullptr) {
@@ -316,9 +509,7 @@ void loadCameras(bool preserveState = false) {
       c.lat = cols[3].toDouble();
       c.lng = cols[4].toDouble();
       c.hasGps = !(c.lat == 0.0 && c.lng == 0.0);
-    } else {
-      c.lat = 0.0; c.lng = 0.0; c.hasGps = false;
-    }
+    } else { c.lat = 0.0; c.lng = 0.0; c.hasGps = false; }
     strlcpy(c.ip, (n >= 6) ? cols[5].c_str() : "", sizeof(c.ip));
     c.online = false; c.known = false; c.failStreak = 0; c.latencyMs = -1; c.lastSeen[0] = '\0';
 
@@ -368,12 +559,13 @@ void launchWiFiPortal(bool forcePortal) {
   wm.setSaveConfigCallback(saveConfigCallback);
   wm.setClass("invert");
 
-  WiFiManagerParameter p_header("<hr><h3>GitHub &amp; Sheet Sync Settings</h3>");
+  WiFiManagerParameter p_header("<hr><h3>GitHub, Sheet &amp; Alerts</h3>");
   WiFiManagerParameter p_token("ghtoken", "GitHub Token (blank = keep saved)", "", sizeof(cfg.ghToken) - 1, "type=\"password\" placeholder=\"github_pat_...\"");
   WiFiManagerParameter p_owner("ghowner", "GitHub Owner", cfg.ghOwner, sizeof(cfg.ghOwner) - 1);
   WiFiManagerParameter p_repo("ghrepo", "GitHub Repo", cfg.ghRepo, sizeof(cfg.ghRepo) - 1);
   WiFiManagerParameter p_branch("ghbranch", "GitHub Branch", cfg.ghBranch, sizeof(cfg.ghBranch) - 1);
   WiFiManagerParameter p_csv("csvurl", "Google Sheet CSV URL (optional)", cfg.csvUrl, sizeof(cfg.csvUrl) - 1, "placeholder=\"https://docs.google.com/...output=csv\"");
+  WiFiManagerParameter p_ntfy("ntfytopic", "ntfy.sh Alert Topic (random secret name)", cfg.ntfyTopic, sizeof(cfg.ntfyTopic) - 1, "placeholder=\"badvel-cctv-x9k2m7\"");
   WiFiManagerParameter p_script("scripturl", "Apps Script URL (optional)", cfg.scriptUrl, sizeof(cfg.scriptUrl) - 1);
   WiFiManagerParameter p_secret("nodesecret", "Apps Script Secret (optional)", cfg.nodeSecret, sizeof(cfg.nodeSecret) - 1, "type=\"password\"");
 
@@ -383,6 +575,7 @@ void launchWiFiPortal(bool forcePortal) {
   wm.addParameter(&p_repo);
   wm.addParameter(&p_branch);
   wm.addParameter(&p_csv);
+  wm.addParameter(&p_ntfy);
   wm.addParameter(&p_script);
   wm.addParameter(&p_secret);
 
@@ -396,6 +589,7 @@ void launchWiFiPortal(bool forcePortal) {
     if (strlen(p_repo.getValue()) > 0)   strlcpy(cfg.ghRepo, p_repo.getValue(), sizeof(cfg.ghRepo));
     if (strlen(p_branch.getValue()) > 0) strlcpy(cfg.ghBranch, p_branch.getValue(), sizeof(cfg.ghBranch));
     strlcpy(cfg.csvUrl, p_csv.getValue(), sizeof(cfg.csvUrl));
+    strlcpy(cfg.ntfyTopic, p_ntfy.getValue(), sizeof(cfg.ntfyTopic));
     strlcpy(cfg.scriptUrl, p_script.getValue(), sizeof(cfg.scriptUrl));
     if (strlen(p_secret.getValue()) > 0) strlcpy(cfg.nodeSecret, p_secret.getValue(), sizeof(cfg.nodeSecret));
     saveConfig();
@@ -415,35 +609,10 @@ void launchWiFiPortal(bool forcePortal) {
                 WiFi.localIP().toString().c_str(), WiFi.RSSI(), ESP.getFreeHeap());
 }
 
-// ── Time Sync (IST UTC+5:30) ────────────────────────────────────────────────
-void syncTimeIST() {
-  configTime(19800, 0, "pool.ntp.org", "time.google.com");
-  time_t now = time(nullptr);
-  for (int i = 0; now < 1700000000 && i < 20; i++) {
-    delay(250);
-    now = time(nullptr);
-  }
-}
-
-void getTimestampIST(char* buf, size_t len) {
-  time_t now = time(nullptr);
-  if (now < 1700000000) { snprintf(buf, len, "unsynced"); return; }
-  struct tm* t = localtime(&now);
-  snprintf(buf, len, "%04d-%02d-%02d %02d:%02d",
-           t->tm_year + 1900, t->tm_mon + 1, t->tm_mday,
-           t->tm_hour, t->tm_min);
-}
-
 // ── Google Sheet CSV Sync (native mbedTLS + HTTPClient redirects!) ──────────
 bool syncCamerasFromSheet() {
-  if (WiFi.status() != WL_CONNECTED) {
-    strlcpy(lastSheetMsg, "no Wi-Fi", sizeof(lastSheetMsg));
-    return false;
-  }
-  if (strlen(cfg.csvUrl) == 0) {
-    strlcpy(lastSheetMsg, "no CSV URL set", sizeof(lastSheetMsg));
-    return false;
-  }
+  if (WiFi.status() != WL_CONNECTED) { strlcpy(lastSheetMsg, "no Wi-Fi", sizeof(lastSheetMsg)); return false; }
+  if (strlen(cfg.csvUrl) == 0)       { strlcpy(lastSheetMsg, "no CSV URL set", sizeof(lastSheetMsg)); return false; }
 
   WiFiClientSecure client;
   client.setInsecure();
@@ -452,15 +621,11 @@ bool syncCamerasFromSheet() {
   http.setTimeout(20000);
   http.setUserAgent("BadvelCCTV-ESP32C3");
 
-  if (!http.begin(client, cfg.csvUrl)) {
-    strlcpy(lastSheetMsg, "bad CSV URL", sizeof(lastSheetMsg));
-    return false;
-  }
+  if (!http.begin(client, cfg.csvUrl)) { strlcpy(lastSheetMsg, "bad CSV URL", sizeof(lastSheetMsg)); return false; }
   http.addHeader("Accept-Encoding", "identity");
   int code = http.GET();
   if (code != 200) {
     snprintf(lastSheetMsg, sizeof(lastSheetMsg), "HTTP %d (%s)", code, http.errorToString(code).c_str());
-    Serial.printf("[Sheet] %s\n", lastSheetMsg);
     http.end();
     return false;
   }
@@ -471,18 +636,14 @@ bool syncCamerasFromSheet() {
   body.replace("\r", "\n");
 
   File tmp = LittleFS.open(CAMERAS_TMP, "w");
-  if (!tmp) {
-    strlcpy(lastSheetMsg, "FS write err", sizeof(lastSheetMsg));
-    return false;
-  }
+  if (!tmp) { strlcpy(lastSheetMsg, "FS write err", sizeof(lastSheetMsg)); return false; }
 
   String cols[18];
   bool gotHeader = false;
   int cId = 0, cZone = 1, cLoc = 2, cGps = 3, cIp = 5;
   size_t saved = 0;
 
-  int pos = 0;
-  int len = body.length();
+  int pos = 0, len = body.length();
   while (pos < len && saved < MAX_CAMERAS) {
     int nl = body.indexOf('\n', pos);
     String line = (nl < 0) ? body.substring(pos) : body.substring(pos, nl);
@@ -512,11 +673,7 @@ bool syncCamerasFromSheet() {
     String gps  = (cGps  < n) ? cols[cGps]  : "";
     String ip   = (cIp   < n) ? cols[cIp]   : "";
 
-    sanitizeCsvField(id);
-    sanitizeCsvField(zone);
-    sanitizeCsvField(loc);
-    sanitizeCsvField(ip);
-
+    sanitizeCsvField(id); sanitizeCsvField(zone); sanitizeCsvField(loc); sanitizeCsvField(ip);
     if (id.length() == 0 || (loc.length() == 0 && gps.length() == 0 && ip.length() == 0)) continue;
 
     double lat = 0.0, lng = 0.0;
@@ -533,11 +690,7 @@ bool syncCamerasFromSheet() {
   }
   tmp.close();
 
-  if (saved == 0) {
-    LittleFS.remove(CAMERAS_TMP);
-    strlcpy(lastSheetMsg, "0 rows found", sizeof(lastSheetMsg));
-    return false;
-  }
+  if (saved == 0) { LittleFS.remove(CAMERAS_TMP); strlcpy(lastSheetMsg, "0 rows found", sizeof(lastSheetMsg)); return false; }
 
   LittleFS.remove(CAMERAS_FILE);
   LittleFS.rename(CAMERAS_TMP, CAMERAS_FILE);
@@ -550,7 +703,7 @@ bool syncCamerasFromSheet() {
   return true;
 }
 
-// ── GitHub REST Contents API (native mbedTLS + Base64) ──────────────────────
+// ── GitHub REST Contents API ────────────────────────────────────────────────
 String jsonEsc(const char* s) {
   String out;
   for (; *s; s++) {
@@ -566,9 +719,7 @@ String base64Encode(const String& input) {
   size_t cap = ((input.length() + 2) / 3) * 4 + 4;
   std::unique_ptr<unsigned char[]> buf(new unsigned char[cap]);
   if (mbedtls_base64_encode(buf.get(), cap, &outLen,
-                            (const unsigned char*)input.c_str(), input.length()) != 0) {
-    return "";
-  }
+                            (const unsigned char*)input.c_str(), input.length()) != 0) return "";
   buf[outLen] = '\0';
   return String((const char*)buf.get());
 }
@@ -588,12 +739,13 @@ String buildStatusJson() {
   }
 
   String j;
-  j.reserve(300 + numCameras * 150);
+  j.reserve(320 + numCameras * 150);
   j += "{\"project\":\"Badvel Town Police CCTV Live Map\",\"unit\":\"Badvel Police Department\",\"updated_ist\":\"";
   j += nowBuf;
   j += " IST\",\"device\":{\"id\":\"esp32c3-ctrl-room-01\",\"online\":true,\"rssi\":";
   j += WiFi.RSSI();
   j += ",\"ip_count\":"; j += ipCnt;
+  j += ",\"alerts_active\":"; j += (cfg.alertsEnabled && strlen(cfg.ntfyTopic) > 0 ? "true" : "false");
   j += ",\"heartbeat_min\":"; j += (HEARTBEAT_INTERVAL_MS / 60000UL);
   j += "},\"summary\":{\"total\":"; j += numCameras;
   j += ",\"online\":"; j += onlineCnt;
@@ -641,8 +793,7 @@ bool pushStatusToGitHub(const char* reason) {
   String sha = "";
 
   if (!http.begin(client, baseUrl + "?ref=" + cfg.ghBranch)) {
-    strlcpy(lastGithubMsg, "bad GitHub URL", sizeof(lastGithubMsg));
-    return false;
+    strlcpy(lastGithubMsg, "bad GitHub URL", sizeof(lastGithubMsg)); return false;
   }
   http.addHeader("Authorization", String("Bearer ") + cfg.ghToken);
   http.addHeader("User-Agent", "BadvelCCTV-ESP32C3");
@@ -651,15 +802,10 @@ bool pushStatusToGitHub(const char* reason) {
   if (gcode == 200) {
     String body = http.getString();
     int idx = body.indexOf("\"sha\":\"");
-    if (idx >= 0) {
-      idx += 7;
-      int end = body.indexOf('"', idx);
-      if (end > idx) sha = body.substring(idx, end);
-    }
+    if (idx >= 0) { idx += 7; int end = body.indexOf('"', idx); if (end > idx) sha = body.substring(idx, end); }
   } else if (gcode != 404) {
     snprintf(lastGithubMsg, sizeof(lastGithubMsg), "GET sha HTTP %d", gcode);
-    http.end();
-    return false;
+    http.end(); return false;
   }
   http.end();
 
@@ -680,10 +826,7 @@ bool pushStatusToGitHub(const char* reason) {
   if (sha.length() > 0) { payload += ",\"sha\":\""; payload += sha; payload += "\""; }
   payload += "}";
 
-  if (!http.begin(client, baseUrl)) {
-    strlcpy(lastGithubMsg, "PUT begin failed", sizeof(lastGithubMsg));
-    return false;
-  }
+  if (!http.begin(client, baseUrl)) { strlcpy(lastGithubMsg, "PUT begin failed", sizeof(lastGithubMsg)); return false; }
   http.addHeader("Authorization", String("Bearer ") + cfg.ghToken);
   http.addHeader("User-Agent", "BadvelCCTV-ESP32C3");
   http.addHeader("Accept", "application/vnd.github+json");
@@ -695,11 +838,7 @@ bool pushStatusToGitHub(const char* reason) {
     String resp = http.getString();
     String msg = http.errorToString(code);
     int m = resp.indexOf("\"message\":\"");
-    if (m >= 0) {
-      m += 11;
-      int e = resp.indexOf('"', m);
-      if (e > m) msg = resp.substring(m, e);
-    }
+    if (m >= 0) { m += 11; int e = resp.indexOf('"', m); if (e > m) msg = resp.substring(m, e); }
     snprintf(lastGithubMsg, sizeof(lastGithubMsg), "HTTP %d %s", code, msg.c_str());
   }
   Serial.printf("[GitHub] %s (heap=%u B)\n", lastGithubMsg, ESP.getFreeHeap());
@@ -731,17 +870,20 @@ void pushToAppsScript() {
   }
   body += "]}";
   http.addHeader("Content-Type", "application/json");
-  int code = http.POST(body);
-  Serial.printf("[Sheet Webhook] HTTP %d\n", code);
+  http.POST(body);
   http.end();
 }
 
-// ── Ping Sweep ──────────────────────────────────────────────────────────────
-bool runPingSweep() {
+// ── Ping Sweep (collects grouped down/recovery transitions for ntfy.sh!) ────
+bool runPingSweep(bool sendAlerts) {
   digitalWrite(STATUS_LED_PIN, LOW);
   bool stateChanged = false;
   char nowBuf[20];
   getTimestampIST(nowBuf, sizeof(nowBuf));
+
+  int wentDown[MAX_CAMERAS];
+  int cameUp[MAX_CAMERAS];
+  size_t downCnt = 0, upCnt = 0;
 
   for (size_t i = 0; i < numCameras; i++) {
     Camera& c = cameras[i];
@@ -754,21 +896,32 @@ bool runPingSweep() {
       c.online = true; c.known = true; c.failStreak = 0; c.latencyMs = avgMs;
       strncpy(c.lastSeen, nowBuf, sizeof(c.lastSeen) - 1);
       c.lastSeen[sizeof(c.lastSeen) - 1] = '\0';
-      if (!wasKnown || !wasOnline) stateChanged = true;
+      if (!wasKnown || !wasOnline) {
+        stateChanged = true;
+        if (wasKnown && !wasOnline && upCnt < MAX_CAMERAS) cameUp[upCnt++] = (int)i;
+      }
     } else {
       c.failStreak++;
       c.latencyMs = -1;
-      if (!c.known) { c.known = true; c.online = false; stateChanged = true; }
-      else if (c.online && c.failStreak >= FAIL_THRESHOLD) { c.online = false; stateChanged = true; }
+      if (!c.known) {
+        c.known = true; c.online = false; stateChanged = true;
+      } else if (c.online && c.failStreak >= FAIL_THRESHOLD) {
+        c.online = false; stateChanged = true;
+        if (downCnt < MAX_CAMERAS) wentDown[downCnt++] = (int)i;
+      }
     }
     yield();
     if (localServerStarted) server.handleClient();
   }
   digitalWrite(STATUS_LED_PIN, HIGH);
+
+  if (sendAlerts && (!baselineAlerted || downCnt > 0 || upCnt > 0)) {
+    sendTransitionAlerts(wentDown, downCnt, cameUp, upCnt);
+  }
   return stateChanged;
 }
 
-// ── Local LAN Dashboard & Editor ────────────────────────────────────────────
+// ── Local LAN Dashboard, Sheet Editor & Alerts Setup Page ───────────────────
 String htmlEsc(const char* s) {
   String out;
   for (; *s; s++) {
@@ -787,34 +940,39 @@ void handleRoot() {
     if (strlen(cameras[i].ip) == 0 || !cameras[i].known) continue;
     if (cameras[i].online) on++; else off++;
   }
+  String alertState = (!cfg.alertsEnabled || strlen(cfg.ntfyTopic) == 0)
+    ? String("OFF (set topic in Alerts)")
+    : String("ON &middot; ") + htmlEsc(lastAlertMsg);
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html; charset=utf-8", "");
   server.sendContent(
     "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>Badvel CCTV ESP32-C3 v2.0.0</title><style>"
+    "<title>Badvel CCTV ESP32-C3 v2.1.0</title><style>"
     "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}"
-    "h2{margin:0 0 6px;font-size:18px}.meta{color:#94a3b8;font-size:12px;margin-bottom:8px;line-height:1.5}"
+    "h2{margin:0 0 6px;font-size:18px}.meta{color:#94a3b8;font-size:12px;margin-bottom:8px;line-height:1.55}"
     ".btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}"
     "button,a.btn{background:#0284c7;color:#fff;border:0;border-radius:6px;padding:8px 12px;font-size:12.5px;font-weight:700;text-decoration:none;cursor:pointer}"
-    "a.edit{background:#0f766e}button.sync{background:#4f46e5}button.warn{background:#dc2626}"
+    "a.edit{background:#0f766e}a.alrt{background:#b45309}button.sync{background:#4f46e5}button.warn{background:#dc2626}"
     "table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:6px;border-bottom:1px solid #334155;text-align:left}"
     ".ok{color:#10b981;font-weight:700}.err{color:#ef4444;font-weight:700}.p{color:#f59e0b}.n{color:#94a3b8}</style></head><body>"
-    "<h2>Badvel CCTV Monitor (ESP32-C3 &middot; v2.0.0)</h2>"
+    "<h2>Badvel CCTV Monitor (ESP32-C3 &middot; v2.1.0)</h2>"
   );
   server.sendContent(
     "<div class='meta'>Wi-Fi: " + htmlEsc(WiFi.SSID().c_str()) + " (" + String(WiFi.RSSI()) + " dBm) &middot; "
     "Cams: <b>" + String(numCameras) + "</b> (Online: <span class='ok'>" + String(on) + "</span> / Offline: <span class='err'>" + String(off) + "</span>) &middot; "
     "Heap: " + String(ESP.getFreeHeap() / 1024) + " KB<br>"
-    "GitHub: <b>" + htmlEsc(lastGithubMsg) + "</b> &middot; Sheet CSV: <b>" + htmlEsc(lastSheetMsg) + "</b></div>"
+    "GitHub: <b>" + htmlEsc(lastGithubMsg) + "</b> &middot; Sheet CSV: <b>" + htmlEsc(lastSheetMsg) + "</b><br>"
+    "ntfy Alerts: <b>" + alertState + "</b></div>"
   );
   server.sendContent(
     "<div class='btns'>"
     "<form method='POST' action='/ping'><button>Ping &amp; Push Now</button></form>"
     "<form method='POST' action='/sync'><button class='sync'>Sync Sheet Now</button></form>"
     "<a class='btn edit' href='/cameras'>Edit Cameras / Sheet URL</a>"
+    "<a class='btn alrt' href='/alerts'>Alerts (ntfy.sh)</a>"
     "<form method='POST' action='/portal'><button class='warn'>Wi-Fi Setup Portal</button></form></div>"
-    "<div class='meta'>Private IPs stay inside this ESP32-C3 only &mdash; never pushed to GitHub.</div>"
+    "<div class='meta'>Private IPs stay inside this ESP32-C3 only &mdash; never pushed to GitHub or ntfy.sh.</div>"
     "<table><tr><th>ID</th><th>Landmark</th><th>GPS</th><th>Local IP</th><th>Status</th><th>ms</th></tr>"
   );
   for (size_t i = 0; i < numCameras; i++) {
@@ -829,6 +987,39 @@ void handleRoot() {
     );
   }
   server.sendContent("</table></body></html>");
+  server.sendContent("");
+}
+
+void handleAlertsGet() {
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=utf-8", "");
+  server.sendContent(
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>ntfy.sh Alerts Setup</title><style>"
+    "body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px;max-width:560px}"
+    "label{display:block;font-size:12px;color:#cbd5e1;margin:10px 0 4px;font-weight:700}"
+    "input[type=text],input[type=password],input[type=number]{width:100%;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:8px;padding:10px;font-size:13px;box-sizing:border-box}"
+    "button,a{display:inline-block;margin-top:12px;margin-right:8px;background:#0284c7;color:#fff;border:0;border-radius:6px;padding:10px 14px;font-weight:700;text-decoration:none;cursor:pointer}"
+    "button.test{background:#b45309}a.back{background:#475569}.note{color:#94a3b8;font-size:12px;line-height:1.5;margin:6px 0}</style></head><body>"
+    "<h2>ntfy.sh Smart Push Alerts</h2>"
+    "<p class='note'>1. Install the free <b>ntfy</b> app on Android/iPhone.<br>"
+    "2. Pick a <b>hard-to-guess random topic name</b> (e.g. <code>badvel-cctv-x9k2m7p4</code>) — subscribe to it in the app.<br>"
+    "3. Enter that same topic below. Private camera IPs are <b>never</b> included in alerts.</p>"
+    "<p class='note'>Last alert status: <b>" + htmlEsc(lastAlertMsg) + "</b></p>"
+    "<form method='POST' action='/alerts'>"
+    "<label><input type='checkbox' name='enabled' value='1'" + String(cfg.alertsEnabled ? " checked" : "") + "> Enable Push Alerts</label>"
+    "<label>ntfy Topic Name (secret random string)</label>"
+    "<input type='text' name='topic' value=\"" + htmlEsc(cfg.ntfyTopic) + "\" placeholder='badvel-cctv-x9k2m7p4'>"
+    "<label>ntfy Server URL</label>"
+    "<input type='text' name='server' value=\"" + htmlEsc(cfg.ntfyServer) + "\">"
+    "<label>Optional Access Token (leave blank for public ntfy.sh)</label>"
+    "<input type='password' name='token' placeholder='tk_... (blank keeps saved)'>"
+    "<label>Smart Group Threshold (group as power/link outage if &ge; N cameras flip together)</label>"
+    "<input type='number' name='threshold' min='2' max='60' value='" + String(cfg.groupThreshold) + "'>"
+    "<button type='submit'>Save Alert Settings</button></form>"
+    "<form method='POST' action='/alerts/test' style='display:inline'><button class='test' type='submit'>Send Test Alert</button></form>"
+    "<a class='back' href='/'>&larr; Back</a></body></html>"
+  );
   server.sendContent("");
 }
 
@@ -847,29 +1038,22 @@ void handleCamerasGet() {
     "hr{border:0;border-top:1px solid #334155;margin:18px 0}</style></head><body>"
     "<h2>1. Google Sheet CSV Auto-Sync</h2>"
     "<p class='note'>Paste your published single-tab CSV URL (or Apps Script doGet CSV URL). Auto-syncs every 30 min (up to 100 cameras).</p>"
-    "<form method='POST' action='/csvurl'><input type='text' name='csvUrl' value=\""
-  );
-  server.sendContent(htmlEsc(cfg.csvUrl));
-  server.sendContent(
+    "<form method='POST' action='/csvurl'><input type='text' name='csvUrl' value=\"" + htmlEsc(cfg.csvUrl) +
     "\" placeholder='https://docs.google.com/spreadsheets/d/e/.../pub?...&output=csv'>"
     "<button class='sync' type='submit'>Save URL &amp; Sync Now</button></form><hr>"
     "<h2>2. Manual Camera List (Fallback)</h2>"
     "<p class='note'>One per line (max 100): <code>CamID,Zone,Landmark,Lat,Lng,PrivateIP</code></p>"
-    "<form method='POST' action='/cameras'><textarea name='csv'>"
+    "<form method='POST' action='/cameras'><textarea name='csv'>" + htmlEsc(csv.c_str()) +
+    "</textarea><br><button type='submit'>Save Manual List &amp; Ping</button><a class='back' href='/'>&larr; Back</a></form></body></html>"
   );
-  server.sendContent(htmlEsc(csv.c_str()));
-  server.sendContent("</textarea><br><button type='submit'>Save Manual List &amp; Ping</button><a class='back' href='/'>&larr; Back</a></form></body></html>");
   server.sendContent("");
 }
 
 void triggerSheetPingPush() {
   if (syncCamerasFromSheet()) {
     lastSheetSyncMs = millis();
-    runPingSweep();
-    if (pushStatusToGitHub("sheet-sync")) {
-      firstPushDone = true;
-      lastHeartbeatMs = millis();
-    }
+    runPingSweep(true);
+    if (pushStatusToGitHub("sheet-sync")) { firstPushDone = true; lastHeartbeatMs = millis(); }
     pushToAppsScript();
     lastPingMs = millis();
   }
@@ -878,6 +1062,36 @@ void triggerSheetPingPush() {
 void startLocalServer() {
   if (localServerStarted) return;
   server.on("/", HTTP_GET, handleRoot);
+  server.on("/alerts", HTTP_GET, handleAlertsGet);
+  server.on("/alerts", HTTP_POST, []() {
+    cfg.alertsEnabled = (server.arg("enabled") == "1");
+    String t = server.arg("topic"); t.trim();
+    String s = server.arg("server"); s.trim();
+    String tok = server.arg("token"); tok.trim();
+    int thr = server.arg("threshold").toInt();
+    strlcpy(cfg.ntfyTopic, t.c_str(), sizeof(cfg.ntfyTopic));
+    if (s.length() > 0) strlcpy(cfg.ntfyServer, s.c_str(), sizeof(cfg.ntfyServer));
+    if (tok.length() > 0) strlcpy(cfg.ntfyToken, tok.c_str(), sizeof(cfg.ntfyToken));
+    cfg.groupThreshold = (thr >= 2 && thr <= 60) ? (uint8_t)thr : 5;
+    saveConfig();
+    server.sendHeader("Location", "/alerts");
+    server.send(303, "text/plain", "Saved");
+  });
+  server.on("/alerts/test", HTTP_POST, []() {
+    char nowBuf[20];
+    getTimestampIST(nowBuf, sizeof(nowBuf));
+    int on = 0, off = 0;
+    for (size_t i = 0; i < numCameras; i++) {
+      if (strlen(cameras[i].ip) == 0 || !cameras[i].known) continue;
+      if (cameras[i].online) on++; else off++;
+    }
+    String body = "Test alert from Badvel Police CCTV ESP32-C3 (" + String(nowBuf) + " IST)\n" +
+                  "Cameras loaded: " + String(numCameras) + " (" + String(on) + " Online / " + String(off) + " Offline)\n" +
+                  "Smart grouping threshold: " + String(cfg.groupThreshold) + " cameras.";
+    sendNtfy("CCTV Test Alert OK", "default", "bell,camera", body);
+    server.sendHeader("Location", "/alerts");
+    server.send(303, "text/plain", "Test sent");
+  });
   server.on("/cameras", HTTP_GET, handleCamerasGet);
   server.on("/csvurl", HTTP_POST, []() {
     String u = server.arg("csvUrl"); u.trim();
@@ -895,7 +1109,7 @@ void startLocalServer() {
     loadCameras(true);
     server.sendHeader("Location", "/");
     server.send(303, "text/plain", "Saved");
-    runPingSweep();
+    runPingSweep(true);
     pushStatusToGitHub("cameras-updated");
     pushToAppsScript();
     lastPingMs = millis();
@@ -909,7 +1123,7 @@ void startLocalServer() {
   server.on("/ping", HTTP_POST, []() {
     server.sendHeader("Location", "/");
     server.send(303, "text/plain", "Pinging...");
-    runPingSweep();
+    runPingSweep(true);
     pushStatusToGitHub("manual");
     pushToAppsScript();
     lastPingMs = millis();
@@ -950,11 +1164,9 @@ void setup() {
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, HIGH);
   delay(400);
-  Serial.println("\n=== Badvel Police CCTV ESP32-C3 v2.0.0 ===");
+  Serial.println("\n=== Badvel Police CCTV ESP32-C3 v2.1.0 (ntfy.sh Alerts) ===");
 
-  if (!LittleFS.begin(true)) {
-    Serial.println("[FS] LittleFS mount failed!");
-  }
+  if (!LittleFS.begin(true)) Serial.println("[FS] LittleFS mount failed!");
   loadConfig();
   loadCameras(false);
 
@@ -977,11 +1189,8 @@ void loop() {
       firstSheetTried = true;
       lastSheetSyncMs = now;
       if (syncCamerasFromSheet()) {
-        runPingSweep();
-        if (pushStatusToGitHub("sheet-sync")) {
-          firstPushDone = true;
-          lastHeartbeatMs = now;
-        }
+        runPingSweep(true);
+        if (pushStatusToGitHub("sheet-sync")) { firstPushDone = true; lastHeartbeatMs = now; }
         pushToAppsScript();
         lastPingMs = now;
         return;
@@ -990,13 +1199,10 @@ void loop() {
 
     if (!firstPushDone || now - lastPingMs >= PING_INTERVAL_MS) {
       lastPingMs = now;
-      bool changed = runPingSweep();
+      bool changed = runPingSweep(true);
       if (!firstPushDone || changed || (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {
         const char* reason = !firstPushDone ? "initial" : (changed ? "status-change" : "heartbeat");
-        if (pushStatusToGitHub(reason)) {
-          firstPushDone = true;
-          lastHeartbeatMs = now;
-        }
+        if (pushStatusToGitHub(reason)) { firstPushDone = true; lastHeartbeatMs = now; }
         pushToAppsScript();
       }
     }
