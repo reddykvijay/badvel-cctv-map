@@ -503,9 +503,10 @@
       const dev = data.device || {};
       const rssiStr = dev.rssi != null ? ` (${dev.rssi} dBm)` : "";
       const devLabel = (dev.id || "").includes("esp32c3") ? "ESP32-C3" : "NodeMCU";
+      const verStr = dev.fw_version ? ` v${dev.fw_version}` : "";
       const alertTag = dev.alerts_active ? " · 🔔 Alerts" : "";
       document.getElementById("deviceInfo").textContent =
-        dev.online ? `🟢 ${devLabel}${rssiStr}${alertTag}` : `🟡 ${devLabel} awaiting push`;
+        dev.online ? `🟢 ${devLabel}${verStr}${rssiStr}${alertTag}` : `🟡 ${devLabel} awaiting push`;
     }
 
     async function loadStatus() {

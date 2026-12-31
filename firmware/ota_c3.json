@@ -1,0 +1,8 @@
+{
+  "version": "2.2.0",
+  "url": "https://raw.githubusercontent.com/reddykvijay/badvel-cctv-map/main/firmware/badvel_cctv_ping_c3_app.bin",
+  "size": 1391936,
+  "md5": "70a415b64d2d60dfdd7f5a3f3d781703",
+  "sha256": "acfce24bc4d801e256690e9a071db2e7f9308fa5d41f2d82abe7297b2ef240f0",
+  "notes": "Alerts (ntfy.sh smart grouping) + Dual-Slot OTA (GitHub pull + LAN .bin upload)"
+}

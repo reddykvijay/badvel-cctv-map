@@ -133,15 +133,15 @@
 
     <div class="board-grid">
       <div class="flash-box primary">
-        <div class="badge">RECOMMENDED &middot; v2.1.0 &middot; ntfy.sh Smart Alerts</div>
+        <div class="badge">RECOMMENDED &middot; v2.2.0 &middot; Alerts + Permanent OTA</div>
         <div class="flash-title">ESP32-C3 (SuperMini / DevKit, 4 MB Flash)</div>
-        <div class="flash-meta">~266 KB Free RAM &middot; Google Sheet CSV Sync &middot; GitHub Push &middot; Grouped Power-Cut Alerts</div>
+        <div class="flash-meta">~266 KB Free RAM &middot; Google Sheet CSV Sync &middot; ntfy.sh Alerts &middot; Dual-Slot OTA Updates</div>
         <esp-web-install-button manifest="./firmware/manifest_c3.json">
           <button slot="activate">Connect &amp; Flash ESP32-C3</button>
           <span slot="unsupported">Open this page in <b>Chrome</b> or <b>Edge</b> on a computer.</span>
           <span slot="not-allowed">Web Serial requires HTTPS or localhost.</span>
         </esp-web-install-button>
-        <p class="note">Use a USB-C data cable. Upgrading? Do <b>not</b> erase flash — your Wi-Fi, token, and Sheet URL stay saved.</p>
+        <p class="note">Use a USB-C data cable. Upgrading? Do <b>not</b> erase flash — Wi-Fi, token, Sheet URL &amp; alerts stay saved. <b>This is the last USB flash you'll need!</b></p>
       </div>
 
       <div class="flash-box">
@@ -161,19 +161,20 @@
     <ol>
       <li>Connect your phone to Wi-Fi hotspot <code>Badvel-CCTV-Setup</code> (password: <code>badvelcctv</code>).</li>
       <li>Open <code>http://192.168.4.1</code> → choose your control room Wi-Fi, paste your Fine-Grained GitHub PAT (<code>github_pat_...</code>), your Google Sheet CSV URL, and an optional random <b>ntfy.sh topic</b> → tap <b>Save</b>.</li>
-      <li>Open <code>http://&lt;device-ip&gt;/</code> → tap <b>Alerts (ntfy.sh)</b> to set your private topic, grouping threshold (default <code>5</code> cams), and tap <b>Send Test Alert</b>.</li>
-      <li>To reopen Wi-Fi setup anytime: hold <b>BOOT</b> (<code>GPIO9</code> on ESP32-C3) or <b>FLASH</b> (<code>GPIO0</code> on NodeMCU) for <b>3 seconds</b>.</li>
+      <li>Open <code>http://&lt;device-ip&gt;/</code> → tap <b>Alerts (ntfy.sh)</b> to set your topic &amp; send a test alert.</li>
+      <li><b>Future updates (no USB!):</b> Open <code>http://&lt;device-ip&gt;/update</code> → tap <b>Check &amp; Update from GitHub</b> (or upload the app-only <code>.bin</code>).</li>
     </ol>
 
     <h2>CLI Alternative (esptool)</h2>
     <pre>esptool --chip esp32c3 --baud 460800 write_flash 0x0 badvel_cctv_ping_c3.bin</pre>
     <div class="warn-box">
-      <b>ESP32-C3 tip:</b> Some SuperMini boards have a weaker ceramic antenna — keep it reasonably close to the control room Wi-Fi router (signal stronger than <code>-75 dBm</code>).
+      <b>ESP32-C3 tip:</b> Keep the board reasonably close to the control room Wi-Fi router (stronger than <code>-75 dBm</code>). For OTA manual uploads, always use the <b>OTA app-only .bin</b>, not the 4 MB merged USB image.
     </div>
 
     <div class="links">
       <a href="./">← Live CCTV Map</a>
-      <a href="./firmware/badvel_cctv_ping_c3.bin" download>⬇ ESP32-C3 .bin</a>
+      <a href="./firmware/badvel_cctv_ping_c3.bin" download>⬇ USB Merged .bin</a>
+      <a href="./firmware/badvel_cctv_ping_c3_app.bin" download>⬇ OTA App .bin</a>
       <a href="./firmware/badvel_cctv_ping.bin" download>⬇ NodeMCU .bin</a>
       <a href="https://github.com/reddykvijay/badvel-cctv-map" target="_blank" rel="noopener">GitHub Repo ↗</a>
     </div>
